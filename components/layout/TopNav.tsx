@@ -7,9 +7,11 @@ import {
   Bus,
   Database,
   Download,
-  Home,
+  LogIn,
+  LogOut,
   Pause,
   Play,
+  QrCode,
   Radio,
   RotateCcw,
   ShieldCheck,
@@ -17,20 +19,17 @@ import {
   Users,
 } from 'lucide-react';
 import { useTracking } from '@/hooks/useTracking';
+import { useAuth } from '@/components/providers/AuthProvider';
 import { isFirebaseConfigured } from '@/lib/firebase';
+import { ROLE_META } from '@/lib/authAccounts';
 import { cn } from '@/lib/utils';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-
-const NAV_ITEMS = [
-  { href: '/', label: 'Tổng quan', icon: Home },
-  { href: '/track?bus=BUS-01', matchPath: '/track', label: 'Theo dõi GPS', icon: Radio },
-  { href: '/driver', matchPath: '/driver', label: 'Tài xế (Mobile)', icon: Smartphone },
-  { href: '/parent', matchPath: '/parent', label: 'Phụ huynh', icon: Users },
-  { href: '/admin', matchPath: '/admin', label: 'Quản trị', icon: ShieldCheck },
-];
+import { Modal } from '@/components/ui/Modal';
+import { QrSharePanel } from '@/components/qr/QrSharePanel';
 
 export function TopNav() {
   const pathname = usePathname();
+  const { session, logout } = useAuth();
   const {
     backendMode,
     simRunning,
@@ -40,44 +39,127 @@ export function TopNav() {
     installPwa,
     snapshot,
   } = useTracking();
-  const [confirmReset, setConfirmReset] = useState(false);
 
-  const openIncidents = snapshot.incidents.filter((i) => i.status === 'open').length;
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+
+  // Ẩn thanh TopNav trên cổng đăng nhập riêng (/ và /login)
+  if (pathname === '/' || pathname === '/login') {
+    return null;
+  }
+
+  const openIncidents = snapshot.incidents.filter(
+    (i) => i.status === 'open'
+  ).length;
+
+  const role = session?.role ?? null;
+  const roleMeta = role ? ROLE_META[role] : null;
+  const homeHref = roleMeta?.homePath ?? '/login';
+
+  // Xây dựng menu riêng gọn gàng theo đúng vai trò (không lẫn menu vai trò khác)
+  const navItems: {
+    href: string;
+    matchPath: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }[] =
+    role === 'admin'
+      ? [
+          {
+            href: '/admin',
+            matchPath: '/admin',
+            label: 'Bảng điều khiển Admin',
+            icon: ShieldCheck,
+            badge: openIncidents,
+          },
+          {
+            href: '/track?bus=BUS-01',
+            matchPath: '/track',
+            label: 'Theo dõi GPS Live',
+            icon: Radio,
+          },
+        ]
+      : role === 'driver'
+        ? [
+            {
+              href: '/driver',
+              matchPath: '/driver',
+              label: 'Chuyến đi Tài xế',
+              icon: Smartphone,
+            },
+            {
+              href: '/track?bus=BUS-01',
+              matchPath: '/track',
+              label: 'Xem bản đồ Live',
+              icon: Radio,
+            },
+          ]
+        : role === 'parent'
+          ? [
+              {
+                href: '/parent',
+                matchPath: '/parent',
+                label: 'Theo dõi con',
+                icon: Users,
+              },
+              {
+                href: '/track?bus=BUS-01',
+                matchPath: '/track',
+                label: 'Bản đồ GPS Live',
+                icon: Radio,
+              },
+            ]
+          : [
+              {
+                href: '/track?bus=BUS-01',
+                matchPath: '/track',
+                label: 'Bản đồ GPS Live',
+                icon: Radio,
+              },
+            ];
 
   return (
     <>
       <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-6">
-          {/* Logo */}
-          <Link href="/" className="flex items-center gap-2.5">
+          {/* Logo & huy hiệu vai trò */}
+          <Link href={homeHref} className="flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-amber-400 shadow-xs">
               <Bus className="h-5 w-5" />
             </div>
             <div className="leading-tight">
               <div className="flex items-center gap-1.5">
-                <span className="text-sm font-bold tracking-tight text-slate-900 sm:text-base">
+                <span className="text-sm font-extrabold tracking-tight text-slate-900 sm:text-base">
                   Sao Mai Bus
                 </span>
-                <span className="hidden rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-800 sm:inline-block">
-                  PWA
-                </span>
+                {roleMeta && (
+                  <span
+                    className={cn(
+                      'rounded-full border px-2 py-0.5 text-[10px] font-bold',
+                      roleMeta.badgeClass
+                    )}
+                  >
+                    {roleMeta.shortLabel}
+                  </span>
+                )}
               </div>
               <p className="hidden text-[11px] font-medium text-slate-500 sm:block">
-                Giám sát xe buýt đưa đón học sinh
+                {session
+                  ? `${session.displayName} (${session.username})`
+                  : 'Theo dõi GPS xe buýt trực tiếp'}
               </p>
             </div>
           </Link>
 
-          {/* Navigation Role Switcher */}
+          {/* Menu điều hướng riêng theo vai trò */}
           <nav
-            aria-label="Điều hướng vai trò"
-            className="hidden items-center gap-1 rounded-xl bg-slate-100 p-1 lg:flex"
+            aria-label="Điều hướng vai trò hiện tại"
+            className="hidden items-center gap-1 rounded-xl bg-slate-100 p-1 md:flex"
           >
-            {NAV_ITEMS.map((item) => {
+            {navItems.map((item) => {
               const Icon = item.icon;
-              const match = item.matchPath ?? item.href;
-              const active =
-                match === '/' ? pathname === '/' : pathname.startsWith(match);
+              const active = pathname.startsWith(item.matchPath);
               return (
                 <Link
                   key={item.href}
@@ -91,9 +173,9 @@ export function TopNav() {
                 >
                   <Icon className="h-4 w-4" />
                   <span>{item.label}</span>
-                  {match === '/admin' && openIncidents > 0 && (
+                  {typeof item.badge === 'number' && item.badge > 0 && (
                     <span className="ml-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1.5 text-[11px] font-bold text-white">
-                      {openIncidents}
+                      {item.badge}
                     </span>
                   )}
                 </Link>
@@ -101,19 +183,19 @@ export function TopNav() {
             })}
           </nav>
 
-          {/* Right Controls */}
+          {/* Nút tiện ích bên phải */}
           <div className="flex items-center gap-2">
-            {/* Realtime Backend Badge */}
+            {/* Trạng thái Realtime */}
             <div
               title={
                 isFirebaseConfigured
-                  ? 'Đang kết nối Firebase Realtime Database (Live GPS 2 thiết bị)'
+                  ? 'Đang kết nối Firebase Realtime Database'
                   : backendMode === 'supabase'
-                    ? 'Đang kết nối Supabase PostgreSQL & Realtime'
-                    : 'Đang chạy chế độ Demo Realtime (tự động đồng bộ nhiều tab)'
+                    ? 'Đang kết nối Supabase Live'
+                    : 'Đang chạy chế độ Demo Realtime'
               }
               className={cn(
-                'hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold md:flex',
+                'hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold lg:flex',
                 isFirebaseConfigured || backendMode === 'supabase'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                   : 'border-sky-200 bg-sky-50 text-sky-700'
@@ -129,79 +211,119 @@ export function TopNav() {
               </span>
             </div>
 
-            {/* Global Simulate GPS Button */}
-            <button
-              type="button"
-              onClick={() => toggleSimulation(null)}
-              className={cn(
-                'inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold shadow-xs transition sm:px-3.5 sm:text-sm',
-                simRunning
-                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                  : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-              )}
-            >
-              {simRunning ? (
-                <>
-                  <Pause className="h-4 w-4" />
-                  <span className="hidden sm:inline">Đang mô phỏng GPS</span>
-                  <span className="sm:hidden">Dừng GPS</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-4 w-4" />
-                  <span className="hidden sm:inline">Mô phỏng xe chạy</span>
-                  <span className="sm:hidden">Mô phỏng</span>
-                </>
-              )}
-            </button>
+            {/* Nút Mã QR cho Admin */}
+            {role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => setQrOpen(true)}
+                title="Mở mã QR chia sẻ"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 transition hover:border-amber-400 hover:bg-amber-50/70"
+              >
+                <QrCode className="h-4 w-4 text-amber-600" />
+                <span className="hidden sm:inline">Mã QR</span>
+              </button>
+            )}
+
+            {/* Nút Mô phỏng GPS */}
+            {role !== 'driver' && (
+              <button
+                type="button"
+                onClick={() => toggleSimulation(null)}
+                className={cn(
+                  'inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold shadow-xs transition sm:text-sm',
+                  simRunning
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                )}
+              >
+                {simRunning ? (
+                  <>
+                    <Pause className="h-4 w-4" />
+                    <span className="hidden sm:inline">Dừng mô phỏng</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-4 w-4" />
+                    <span className="hidden sm:inline">Mô phỏng xe</span>
+                  </>
+                )}
+              </button>
+            )}
 
             {canInstallPwa && (
               <button
                 type="button"
                 onClick={() => void installPwa()}
                 title="Cài đặt ứng dụng PWA"
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                className="hidden h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 xl:inline-flex"
               >
                 <Download className="h-4 w-4 text-amber-600" />
-                <span className="hidden xl:inline">Cài PWA</span>
+                <span>Cài PWA</span>
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setConfirmReset(true)}
-              title="Khôi phục dữ liệu mẫu"
-              aria-label="Khôi phục dữ liệu mẫu"
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
+            {role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                title="Khôi phục dữ liệu mẫu"
+                aria-label="Khôi phục dữ liệu mẫu"
+                className="hidden h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 sm:flex"
+              >
+                <RotateCcw className="h-4 w-4" />
+              </button>
+            )}
+
+            {/* Đăng xuất hoặc Đăng nhập */}
+            {session ? (
+              <button
+                type="button"
+                onClick={logout}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Đăng xuất</span>
+              </button>
+            ) : (
+              <Link
+                href="/login"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-bold text-white transition hover:bg-slate-800"
+              >
+                <LogIn className="h-4 w-4 text-amber-400" />
+                <span>Đăng nhập</span>
+              </Link>
+            )}
           </div>
         </div>
 
-        {/* Mobile Role Switcher Strip */}
-        <div className="flex items-center gap-1 overflow-x-auto border-t border-slate-100 bg-slate-50/80 px-3 py-1.5 lg:hidden">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const match = item.matchPath ?? item.href;
-            const active =
-              match === '/' ? pathname === '/' : pathname.startsWith(match);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={cn(
-                  'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition',
-                  active
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
-                )}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
+        {/* Thanh phụ di động chỉ hiển thị mục của vai trò hiện tại */}
+        <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-3 py-1.5 md:hidden">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = pathname.startsWith(item.matchPath);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={cn(
+                    'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition',
+                    active
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+          {session && (
+            <span className="truncate text-[11px] font-semibold text-slate-500">
+              {session.username}
+            </span>
+          )}
         </div>
       </header>
 
@@ -214,6 +336,15 @@ export function TopNav() {
         confirmLabel="Khôi phục ngay"
         variant="primary"
       />
+
+      <Modal
+        open={qrOpen}
+        onClose={() => setQrOpen(false)}
+        title="Mã QR chia sẻ nhanh"
+        subtitle="Quét bằng camera điện thoại để mở cổng đăng nhập hoặc theo dõi xe trực tiếp."
+      >
+        <QrSharePanel compact />
+      </Modal>
     </>
   );
 }

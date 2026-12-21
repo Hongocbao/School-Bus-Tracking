@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { ParentApp } from '@/components/parent/ParentApp';
+import { RoleGuard } from '@/components/auth/RoleGuard';
 
 export const metadata: Metadata = {
   title: 'Phụ huynh — Theo dõi xe buýt & điểm danh của con | Sao Mai Bus',
@@ -8,5 +9,9 @@ export const metadata: Metadata = {
 };
 
 export default function ParentPage() {
-  return <ParentApp />;
+  return (
+    <RoleGuard allowedRole="parent">
+      <ParentApp />
+    </RoleGuard>
+  );
 }

@@ -4,12 +4,13 @@
 .pnp.*
 .yarn/*
 
-# next.js
+# next.js & cloudflare opennext
 /.next/
+/.open-next/
+/.wrangler/
 /out/
-
-# production
 /build
+.dev.vars
 
 # misc
 .DS_Store

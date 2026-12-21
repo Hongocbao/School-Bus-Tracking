@@ -1,24 +1,10 @@
 import type { Metadata, Viewport } from 'next';
-import { Be_Vietnam_Pro, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 import { TrackingProvider } from '@/components/providers/TrackingProvider';
+import { AuthProvider } from '@/components/providers/AuthProvider';
 import { ToastContainer } from '@/components/ui/ToastContainer';
 import { PwaRegistrar } from '@/components/pwa/PwaRegistrar';
 import { TopNav } from '@/components/layout/TopNav';
-
-const beVietnamPro = Be_Vietnam_Pro({
-  subsets: ['latin', 'vietnamese'],
-  weight: ['400', '500', '600', '700', '800'],
-  variable: '--font-be-vietnam-pro',
-  display: 'swap',
-});
-
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ['latin', 'vietnamese'],
-  weight: ['400', '500', '600', '700'],
-  variable: '--font-jetbrains-mono',
-  display: 'swap',
-});
 
 export const metadata: Metadata = {
   title: 'Sao Mai Bus — Hệ thống Giám sát Xe Buýt Đưa Đón Học Sinh',
@@ -52,16 +38,27 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="vi"
-      className={`${beVietnamPro.variable} ${jetbrainsMono.variable}`}
-    >
+    <html lang="vi">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link
+          rel="preconnect"
+          href="https://fonts.gstatic.com"
+          crossOrigin="anonymous"
+        />
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+        />
+      </head>
       <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
         <TrackingProvider>
-          <PwaRegistrar />
-          <TopNav />
-          <main>{children}</main>
-          <ToastContainer />
+          <AuthProvider>
+            <PwaRegistrar />
+            <TopNav />
+            <main>{children}</main>
+            <ToastContainer />
+          </AuthProvider>
         </TrackingProvider>
       </body>
     </html>

@@ -35,6 +35,22 @@
 
 ---
 
+## 🔐 Cổng đăng nhập tập trung & Phân quyền (`/login`)
+
+Toàn bộ người dùng chỉ cần truy cập **một đường dẫn duy nhất** (`/` hoặc `/login`), hệ thống tự nhận diện vai trò và điều hướng chính xác:
+
+| Vai trò | Tài khoản nhanh | Email | Mật khẩu | Trang đích |
+| :--- | :---: | :--- | :---: | :---: |
+| **Tài xế** | `driver01` | `taixe01@saomaibus.vn` | `123456` | `/driver` |
+| **Phụ huynh** | `parent01` | `phuhuynh01@saomaibus.vn` | `123456` | `/parent` |
+| **Quản trị viên** | `admin` | `admin@saomaibus.vn` | `123456` | `/admin` |
+
+- **Bảo vệ Route (`RoleGuard`):** Truy cập `/admin`, `/driver`, `/parent` khi chưa đăng nhập sẽ tự chuyển về `/login`; truy cập nhầm vai trò sẽ tự chuyển về đúng trang của vai trò hiện tại kèm thông báo tiếng Việt.
+- **Mã QR chia sẻ động:** Có sẵn trên `/login` và `/admin`, tự sinh mã QR theo `window.location.origin` (không hardcode domain) để quét nhanh mở trên điện thoại khi ra đường test GPS.
+- **Đường dẫn xem nhanh:** `/track?bus=BUS-01` luôn sẵn sàng mở trực tiếp trên màn hình theo dõi.
+
+---
+
 ## ✨ Tính năng theo vai trò
 
 ### 1. 🛡️ Quản trị viên — Admin (`/admin`)
@@ -231,12 +247,12 @@ NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=1234567890
 NEXT_PUBLIC_FIREBASE_APP_ID=1:1234567890:web:abcdef123456
 ```
 
-### Bước 3: Deploy lên Vercel (bắt buộc HTTPS cho GPS trên điện thoại)
-1. Import repo GitHub này vào [vercel.com](https://vercel.com).
-2. Trong mục **Environment Variables**, dán đầy đủ 7 biến `NEXT_PUBLIC_FIREBASE_*` ở trên → bấm **Deploy**.
+### Bước 3: Deploy lên Cloudflare Workers (tên Worker ngắn gọn `sbus`, HTTPS tự động)
+1. Dự án đã cấu hình sẵn [`wrangler.jsonc`](./wrangler.jsonc) với tên Worker ngắn gọn `"name": "sbus"` và [`open-next.config.ts`](./open-next.config.ts).
+2. Trên Cloudflare Dashboard (hoặc qua Workers Builds), đặt Build command: `npm run cf:build`, Deploy command: `npx wrangler deploy`, và cấu hình 7 biến `NEXT_PUBLIC_FIREBASE_*` ở trên.
 3. **Test ngoài đường với 2 thiết bị:**
-   - **Thiết bị 1 (Điện thoại di chuyển):** Mở `https://<ten-app>.vercel.app/driver` → chọn `BUS-01` → bấm **Bắt đầu phát GPS thật ngoài đường** (tự động lọc nhiễu & giữ sáng màn hình).
-   - **Thiết bị 2 (Laptop/Điện thoại theo dõi):** Mở `https://<ten-app>.vercel.app/track?bus=BUS-01` → bấm **Vị trí của tôi** để theo dõi xe chạy trực tiếp, vệt đường đi, tốc độ và ETA đếm ngược!
+   - **Thiết bị 1 (Điện thoại di chuyển):** Quét **Mã QR** từ `/login` → đăng nhập `driver01` → bấm **Bắt đầu phát GPS thật ngoài đường** (tự động lọc nhiễu & giữ sáng màn hình).
+   - **Thiết bị 2 (Laptop/Điện thoại theo dõi):** Mở `/track?bus=BUS-01` → bấm **Vị trí của tôi** để theo dõi xe chạy trực tiếp, vệt đường đi, tốc độ và ETA đếm ngược!
 
 ---
 

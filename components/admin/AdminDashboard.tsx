@@ -6,6 +6,7 @@ import {
   Bus,
   GraduationCap,
   Map,
+  QrCode,
   Route,
 } from 'lucide-react';
 import { useTracking } from '@/hooks/useTracking';
@@ -15,8 +16,9 @@ import { BusManagement } from './BusManagement';
 import { RouteStopManagement } from './RouteStopManagement';
 import { StudentManagement } from './StudentManagement';
 import { IncidentManagement } from './IncidentManagement';
+import { QrSharePanel } from '@/components/qr/QrSharePanel';
 
-type AdminTab = 'live' | 'buses' | 'routes' | 'students' | 'incidents';
+type AdminTab = 'live' | 'buses' | 'routes' | 'students' | 'incidents' | 'qr';
 
 export function AdminDashboard() {
   const { snapshot } = useTracking();
@@ -61,6 +63,11 @@ export function AdminDashboard() {
       icon: AlertTriangle,
       badge: openIncidentsCount,
       badgeTone: 'danger',
+    },
+    {
+      id: 'qr',
+      label: 'Mã QR chia sẻ',
+      icon: QrCode,
     },
   ];
 
@@ -135,6 +142,21 @@ export function AdminDashboard() {
           {activeTab === 'routes' && <RouteStopManagement />}
           {activeTab === 'students' && <StudentManagement />}
           {activeTab === 'incidents' && <IncidentManagement />}
+          {activeTab === 'qr' && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-xl font-bold text-slate-900">
+                  Mã QR chia sẻ truy cập nhanh
+                </h2>
+                <p className="text-sm text-slate-500">
+                  Tạo mã QR tự động theo tên miền hiện tại để tài xế và phụ huynh quét mở nhanh trên điện thoại khi ra đường test GPS.
+                </p>
+              </div>
+              <div className="max-w-2xl">
+                <QrSharePanel />
+              </div>
+            </div>
+          )}
         </section>
       </div>
     </div>

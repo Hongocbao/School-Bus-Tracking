@@ -1,5 +1,16 @@
-import { LandingPortal } from '@/components/home/LandingPortal';
+import React, { Suspense } from 'react';
+import { LoginPortal } from '@/components/auth/LoginPortal';
 
 export default function HomePage() {
-  return <LandingPortal />;
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm font-medium text-slate-500">
+          Đang mở cổng Sao Mai Bus...
+        </div>
+      }
+    >
+      <LoginPortal />
+    </Suspense>
+  );
 }

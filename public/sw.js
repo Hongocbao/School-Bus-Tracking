@@ -1,5 +1,5 @@
-const CACHE_NAME = 'saomai-bus-pwa-v2';
-const STATIC_ASSETS = ['/', '/track', '/admin', '/driver', '/parent', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
+const CACHE_NAME = 'saomai-bus-pwa-v3';
+const STATIC_ASSETS = ['/', '/login', '/track', '/admin', '/driver', '/parent', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -52,7 +52,7 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match(event.request).then((res) => res || caches.match('/')))
+        .catch(() => caches.match(event.request).then((res) => res || caches.match('/login')))
     );
   }
 });
