@@ -41,9 +41,9 @@ Toàn bộ người dùng chỉ cần truy cập **một đường dẫn duy nh�
 
 | Vai trò | Tài khoản nhanh | Email | Mật khẩu | Trang đích |
 | :--- | :---: | :--- | :---: | :---: |
-| **Tài xế** | `driver01` | `taixe01@saomaibus.vn` | `123456` | `/driver` |
-| **Phụ huynh** | `parent01` | `phuhuynh01@saomaibus.vn` | `123456` | `/parent` |
-| **Quản trị viên** | `admin` | `admin@saomaibus.vn` | `123456` | `/admin` |
+| **Tài xế** | `driver01` | `taixe01@hutechbus.vn` | `123456` | `/driver` |
+| **Phụ huynh** | `parent01` | `phuhuynh01@hutechbus.vn` | `123456` | `/parent` |
+| **Quản trị viên** | `admin` | `admin@hutechbus.vn` | `123456` | `/admin` |
 
 - **Bảo vệ Route (`RoleGuard`):** Truy cập `/admin`, `/driver`, `/parent` khi chưa đăng nhập sẽ tự chuyển về `/login`; truy cập nhầm vai trò sẽ tự chuyển về đúng trang của vai trò hiện tại kèm thông báo tiếng Việt.
 - **Mã QR chia sẻ động:** Có sẵn trên `/login` và `/admin`, tự sinh mã QR theo `window.location.origin` (không hardcode domain) để quét nhanh mở trên điện thoại khi ra đường test GPS.

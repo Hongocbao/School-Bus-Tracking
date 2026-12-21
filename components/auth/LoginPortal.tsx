@@ -78,7 +78,7 @@ export function LoginPortal() {
 
   const [selectedRole, setSelectedRole] = useState<UserRole>(initialRole);
   const [identifier, setIdentifier] = useState<string>(
-    () => findDemoAccountByRole(initialRole).username
+    () => findDemoAccountByRole(initialRole).email
   );
   const [password, setPassword] = useState<string>('123456');
   const [showPassword, setShowPassword] = useState(false);
@@ -95,7 +95,7 @@ export function LoginPortal() {
   const handleSelectRoleTab = (role: UserRole) => {
     setSelectedRole(role);
     const demo = findDemoAccountByRole(role);
-    setIdentifier(demo.username);
+    setIdentifier(demo.email);
     setPassword(demo.password);
     setFormError(null);
   };
@@ -401,7 +401,7 @@ export function LoginPortal() {
                             {meta.label}
                           </span>
                           <span className="rounded bg-slate-700 px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-amber-300">
-                            {acc.username}
+                            {acc.email}
                           </span>
                         </div>
                         <p className="mt-0.5 truncate text-[11.5px] text-slate-300">

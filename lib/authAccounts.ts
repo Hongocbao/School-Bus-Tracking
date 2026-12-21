@@ -24,7 +24,7 @@ export interface DemoAccount {
 export const DEMO_ACCOUNTS: DemoAccount[] = [
   {
     username: 'driver01',
-    email: 'taixe01@saomaibus.vn',
+    email: 'taixe01@hutechbus.vn',
     password: '123456',
     displayName: 'Nguyễn Văn Minh',
     subtitle: 'Xe 51B-248.19 • Tuyến Bình Thạnh – Q.1',
@@ -33,7 +33,7 @@ export const DEMO_ACCOUNTS: DemoAccount[] = [
   },
   {
     username: 'parent01',
-    email: 'phuhuynh01@saomaibus.vn',
+    email: 'phuhuynh01@hutechbus.vn',
     password: '123456',
     displayName: 'Trần Quốc Tuấn',
     subtitle: 'Phụ huynh bé Trần Minh Anh (Lớp 5B2)',
@@ -42,7 +42,7 @@ export const DEMO_ACCOUNTS: DemoAccount[] = [
   },
   {
     username: 'admin',
-    email: 'admin@saomaibus.vn',
+    email: 'admin@hutechbus.vn',
     password: '123456',
     displayName: 'Quản trị viên Sao Mai',
     subtitle: 'Điều hành toàn đội xe, tuyến đường & học sinh',
