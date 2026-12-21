@@ -79,6 +79,17 @@ Toàn bộ người dùng chỉ cần truy cập **một đường dẫn duy nh�
 
 ---
 
+### 5. ✨ Trợ lý AI Hướng Dẫn Màn Hình kiểu Google Gemini (`POST /api/ai-guide`)
+- **Giao diện Side-Panel hiện đại:** Nút nổi **`Hỏi AI hướng dẫn`** góc phải dưới trên mọi trang (`/login`, `/driver`, `/parent`, `/admin`, `/track`), trượt bên phải trên máy tính (`410px`) và gọn dạng bottom-sheet trên điện thoại (`390x844`).
+- **Chia sẻ ngữ cảnh phân quyền chặt chẽ:** Chip **`Đang chia sẻ: <trang hiện tại>`** kèm nút tắt/bật; tự động lọc dữ liệu theo đúng vai trò (Phụ huynh chỉ thấy con & xe của mình, không lộ dữ liệu học sinh khác hay quyền Admin).
+- **Chụp màn hình & tải ảnh lỗi (Gemini Vision):** Nút **`+`** cho phép chụp trực tiếp màn hình hiện tại (tự loại trừ khung chat & nén `<= 1280px`) hoặc tải ảnh lỗi lên để AI xem và hướng dẫn từng bước bằng Markdown tiếng Việt.
+- **Bảo mật khóa API tuyệt đối:** `GEMINI_API_KEY` chỉ đọc ở backend Cloudflare Workers (`POST /api/ai-guide`), không bao giờ lộ ra client. Cài secret trên Cloudflare Workers bằng:
+  ```bash
+  npx wrangler secret put GEMINI_API_KEY
+  ```
+
+---
+
 ## 🏗 Kiến trúc hệ thống
 
 ```mermaid
