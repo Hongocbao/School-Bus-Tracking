@@ -5,8 +5,11 @@ export interface AuthSession {
   email: string;
   displayName: string;
   role: UserRole;
+  /** ID xe được phân công cố định cho tài xế (VD: bus-01) */
   busId?: string;
-  studentId?: string;
+  /** Danh sách ID học sinh thuộc quyền quản lý của phụ huynh (bảo mật dữ liệu) */
+  studentIds?: string[];
+  parentPhone?: string;
   loggedInAt: string;
 }
 
@@ -18,7 +21,8 @@ export interface DemoAccount {
   subtitle: string;
   role: UserRole;
   busId?: string;
-  studentId?: string;
+  studentIds?: string[];
+  parentPhone?: string;
 }
 
 export const DEMO_ACCOUNTS: DemoAccount[] = [
@@ -38,7 +42,8 @@ export const DEMO_ACCOUNTS: DemoAccount[] = [
     displayName: 'Trần Quốc Tuấn',
     subtitle: 'Phụ huynh bé Trần Minh Anh (Lớp 5B2)',
     role: 'parent',
-    studentId: 'stu-02',
+    studentIds: ['stu-02'],
+    parentPhone: '0908223344',
   },
   {
     username: 'admin',
@@ -64,21 +69,24 @@ export const ROLE_META: Record<
     label: 'Tài xế',
     shortLabel: 'Tài xế',
     homePath: '/driver',
-    description: 'Phát GPS ngoài đường, điểm danh học sinh lên/xuống xe và gửi cảnh báo sự cố.',
+    description:
+      'Phát GPS ngoài đường, điểm danh học sinh lên/xuống xe và gửi cảnh báo sự cố.',
     badgeClass: 'bg-amber-100 text-amber-900 border-amber-200',
   },
   parent: {
     label: 'Phụ huynh',
     shortLabel: 'Phụ huynh',
     homePath: '/parent',
-    description: 'Theo dõi vị trí xe trực tiếp, ETA đến trạm đón và trạng thái điểm danh của con.',
+    description:
+      'Theo dõi vị trí xe trực tiếp, ETA đến trạm đón và trạng thái điểm danh của con.',
     badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   },
   admin: {
     label: 'Quản trị viên',
     shortLabel: 'Admin',
     homePath: '/admin',
-    description: 'Giám sát tất cả xe buýt, quản lý xe, tuyến đường, trạm dừng, học sinh và mã QR.',
+    description:
+      'Giám sát tất cả xe buýt, quản lý xe, tuyến đường, trạm dừng, học sinh và mã QR.',
     badgeClass: 'bg-slate-900 text-amber-400 border-slate-800',
   },
 };

@@ -24,6 +24,7 @@ const AUTH_STORAGE_KEY = 'saomai_bus_auth_session_v1';
 interface AuthContextValue {
   session: AuthSession | null;
   authReady: boolean;
+  isLoggingOut: boolean;
   loginWithCredentials: (
     identifier: string,
     password: string
@@ -34,12 +35,38 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function normalizeSession(raw: AuthSession & { studentId?: string }): AuthSession {
+  // Đảm bảo tương thích ngược nếu phiên cũ lưu studentId đơn lẻ
+  const demoFallback = findDemoAccountByRole(raw.role);
+  const studentIds =
+    Array.isArray(raw.studentIds) && raw.studentIds.length > 0
+      ? raw.studentIds
+      : raw.studentId
+        ? [raw.studentId]
+        : raw.role === 'parent'
+          ? demoFallback.studentIds
+          : undefined;
+
+  return {
+    username: raw.username,
+    email: raw.email,
+    displayName: raw.displayName,
+    role: raw.role,
+    busId: raw.busId ?? (raw.role === 'driver' ? demoFallback.busId : undefined),
+    studentIds,
+    parentPhone:
+      raw.parentPhone ??
+      (raw.role === 'parent' ? demoFallback.parentPhone : undefined),
+    loggedInAt: raw.loggedInAt,
+  };
+}
+
 function readStoredSession(): AuthSession | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as AuthSession;
+    const parsed = JSON.parse(raw) as AuthSession & { studentId?: string };
     if (
       parsed &&
       typeof parsed.username === 'string' &&
@@ -47,7 +74,7 @@ function readStoredSession(): AuthSession | null {
         parsed.role === 'driver' ||
         parsed.role === 'parent')
     ) {
-      return parsed;
+      return normalizeSession(parsed);
     }
     return null;
   } catch {
@@ -60,6 +87,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { pushToast } = useTracking();
   const [session, setSession] = useState<AuthSession | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   useEffect(() => {
     setSession(readStoredSession());
@@ -101,10 +129,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         displayName: account.displayName,
         role: account.role,
         busId: account.busId,
-        studentId: account.studentId,
+        studentIds: account.studentIds,
+        parentPhone: account.parentPhone,
         loggedInAt: new Date().toISOString(),
       };
 
+      setIsLoggingOut(false);
       persistSession(next);
       pushToast({
         type: 'success',
@@ -126,14 +156,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         displayName: account.displayName,
         role: account.role,
         busId: account.busId,
-        studentId: account.studentId,
+        studentIds: account.studentIds,
+        parentPhone: account.parentPhone,
         loggedInAt: new Date().toISOString(),
       };
+      setIsLoggingOut(false);
       persistSession(next);
       pushToast({
         type: 'success',
         title: `Đã đăng nhập nhanh (${ROLE_META[role].label})`,
-        description: `Tài khoản demo: ${account.displayName} (${account.username}).`,
+        description: `Tài khoản demo: ${account.displayName} (${account.email}).`,
       });
       router.replace(getRoleHomePath(role));
       return next;
@@ -142,6 +174,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(() => {
+    setIsLoggingOut(true);
     persistSession(null);
     pushToast({
       type: 'info',
@@ -149,17 +182,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       description: 'Bạn có thể đăng nhập lại bằng vai trò khác bất cứ lúc nào.',
     });
     router.replace('/login');
+    setTimeout(() => setIsLoggingOut(false), 600);
   }, [persistSession, pushToast, router]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
       session,
       authReady,
+      isLoggingOut,
       loginWithCredentials,
       quickLogin,
       logout,
     }),
-    [session, authReady, loginWithCredentials, quickLogin, logout]
+    [session, authReady, isLoggingOut, loginWithCredentials, quickLogin, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

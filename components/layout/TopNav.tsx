@@ -22,6 +22,7 @@ import { useTracking } from '@/hooks/useTracking';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { isFirebaseConfigured } from '@/lib/firebase';
 import { ROLE_META } from '@/lib/authAccounts';
+import { toLiveBusCode } from '@/services';
 import { cn } from '@/lib/utils';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Modal } from '@/components/ui/Modal';
@@ -56,6 +57,25 @@ export function TopNav() {
   const roleMeta = role ? ROLE_META[role] : null;
   const homeHref = roleMeta?.homePath ?? '/login';
 
+  // Xác định mã xe gắn đúng với tài khoản Tài xế hoặc Phụ huynh (không hardcode)
+  const scopedBusCode = (() => {
+    if (role === 'driver' && session?.busId) {
+      return toLiveBusCode(session.busId);
+    }
+    if (role === 'parent') {
+      const ownChild = snapshot.students.find(
+        (s) =>
+          (session?.studentIds && session.studentIds.includes(s.id)) ||
+          (session?.parentPhone && s.parentPhone === session.parentPhone)
+      );
+      const childBus = ownChild
+        ? snapshot.buses.find((b) => b.routeId === ownChild.routeId)
+        : null;
+      return childBus ? toLiveBusCode(childBus.id) : 'BUS-01';
+    }
+    return 'BUS-01';
+  })();
+
   // Xây dựng menu riêng gọn gàng theo đúng vai trò (không lẫn menu vai trò khác)
   const navItems: {
     href: string;
@@ -89,7 +109,7 @@ export function TopNav() {
               icon: Smartphone,
             },
             {
-              href: '/track?bus=BUS-01',
+              href: `/track?bus=${encodeURIComponent(scopedBusCode)}`,
               matchPath: '/track',
               label: 'Xem bản đồ Live',
               icon: Radio,
@@ -104,7 +124,7 @@ export function TopNav() {
                 icon: Users,
               },
               {
-                href: '/track?bus=BUS-01',
+                href: `/track?bus=${encodeURIComponent(scopedBusCode)}`,
                 matchPath: '/track',
                 label: 'Bản đồ GPS Live',
                 icon: Radio,

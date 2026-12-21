@@ -32,7 +32,12 @@ import {
   UserX,
   Wifi,
 } from 'lucide-react';
+import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
+import {
+  canTransitionAttendance,
+  getInvalidAttendanceTransitionReason,
+} from '@/lib/attendanceRules';
 import {
   AttendanceStatus,
   GpsFilterStats,
@@ -122,6 +127,7 @@ const INITIAL_FILTER_STATS: GpsFilterStats = {
 };
 
 export function DriverApp() {
+  const { session } = useAuth();
   const {
     snapshot,
     simRunning,
@@ -138,9 +144,19 @@ export function DriverApp() {
     pushToast,
   } = useTracking();
 
-  const [selectedBusId, setSelectedBusId] = useState<string>(
-    snapshot.buses[0]?.id ?? ''
-  );
+  // Tài xế chỉ được điều khiển đúng xe được phân công (không can thiệp xe tài xế khác)
+  const assignedBusId = useMemo(() => {
+    if (session?.busId && snapshot.buses.some((b) => b.id === session.busId)) {
+      return session.busId;
+    }
+    const byDriverName = snapshot.buses.find(
+      (b) =>
+        session?.displayName &&
+        b.driverName.toLowerCase() === session.displayName.toLowerCase()
+    );
+    return byDriverName?.id ?? snapshot.buses[0]?.id ?? '';
+  }, [session?.busId, session?.displayName, snapshot.buses]);
+
   const [activeTab, setActiveTab] = useState<DriverTab>('trip');
   const [confirmEndTrip, setConfirmEndTrip] = useState(false);
 
@@ -180,7 +196,7 @@ export function DriverApp() {
   const [sendingInc, setSendingInc] = useState(false);
 
   const bus =
-    snapshot.buses.find((b) => b.id === selectedBusId) ?? snapshot.buses[0];
+    snapshot.buses.find((b) => b.id === assignedBusId) ?? snapshot.buses[0];
 
   const busCode = bus ? toLiveBusCode(bus.id) : 'BUS-01';
   const liveTransport = getLiveTransportMode();
@@ -318,13 +334,21 @@ export function DriverApp() {
       setLiveGpsActive(false);
       await releaseWakeLock();
 
-      if (bus && lastLivePayload) {
+      if (bus) {
+        const finalLat = lastLivePayload?.lat ?? bus.currentLat;
+        const finalLng = lastLivePayload?.lng ?? bus.currentLng;
         await liveGpsService.publishLiveGps(
           {
-            ...lastLivePayload,
             busId: busCode,
-            tripId: activeTripId || lastLivePayload.tripId,
+            tripId:
+              activeTripId ||
+              lastLivePayload?.tripId ||
+              generateTripId(busCode),
+            lat: finalLat,
+            lng: finalLng,
             speedKmh: 0,
+            heading: lastLivePayload?.heading ?? bus.heading,
+            accuracy: lastLivePayload?.accuracy ?? 10,
             status: markCompleted ? 'completed' : 'stopped',
             updatedAt: Date.now(),
           },
@@ -609,31 +633,13 @@ export function DriverApp() {
           </span>
         </div>
 
-        <div className="mt-2.5">
-          <label
-            htmlFor="driver-bus-select"
-            className="mb-1 block text-xs font-semibold text-slate-600"
-          >
-            Chọn xe buýt phát tín hiệu
-          </label>
-          <select
-            id="driver-bus-select"
-            value={bus.id}
-            onChange={(e) => {
-              if (liveGpsActive) {
-                void stopRealGpsBroadcast(false);
-              }
-              setSelectedBusId(e.target.value);
-              setActiveTripId('');
-            }}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-bold text-slate-900 outline-none focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-200"
-          >
-            {snapshot.buses.map((b) => (
-              <option key={b.id} value={b.id}>
-                [{toLiveBusCode(b.id)}] {b.plateNumber} — TX. {b.driverName}
-              </option>
-            ))}
-          </select>
+        <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+          <p className="text-[11px] font-semibold text-slate-500">
+            Xe buýt phân công cho tài xế
+          </p>
+          <p className="mt-0.5 text-sm font-extrabold text-slate-900">
+            [{busCode}] {bus.plateNumber} — TX. {bus.driverName}
+          </p>
         </div>
 
         <div className="mt-3 flex items-center justify-between text-xs text-slate-600">
@@ -748,8 +754,23 @@ export function DriverApp() {
               </div>
             )}
 
-            {/* Nút hành động chính: Phát GPS thật ngoài đường */}
+            {/* Nút hành động chính: Bắt đầu / Kết thúc chuyến & Phát GPS thật ngoài đường */}
             <div className="mt-4 grid grid-cols-1 gap-2.5">
+              {bus.tripStatus !== 'in_progress' && (
+                <button
+                  type="button"
+                  onClick={() => void startTrip(bus.id)}
+                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-3 text-sm font-extrabold text-slate-950 shadow-sm transition hover:bg-amber-400 active:scale-[0.99]"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  <span>
+                    {bus.tripStatus === 'completed'
+                      ? 'Khởi động chuyến xe mới'
+                      : 'Bắt đầu chuyến xe'}
+                  </span>
+                </button>
+              )}
+
               {!liveGpsActive ? (
                 <button
                   type="button"
@@ -1160,71 +1181,126 @@ export function DriverApp() {
                   </div>
 
                   <div className="mt-3.5 grid grid-cols-3 gap-2 border-t border-slate-100 pt-3">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void markAttendance({
-                          studentId: stu.id,
-                          busId: bus.id,
-                          status: 'boarded',
-                          recordedBy: bus.driverName,
-                          note: 'Tài xế xác nhận đã lên xe',
-                        })
-                      }
-                      className={cn(
-                        'flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-bold transition active:scale-95',
-                        stu.attendanceStatus === 'boarded'
-                          ? 'bg-emerald-600 text-white shadow-xs'
-                          : 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                      )}
-                    >
-                      <UserCheck className="h-4 w-4" />
-                      <span>Lên xe</span>
-                    </button>
+                    {(() => {
+                      const canBoard = canTransitionAttendance(
+                        stu.attendanceStatus,
+                        'boarded'
+                      );
+                      const canDrop = canTransitionAttendance(
+                        stu.attendanceStatus,
+                        'dropped_off'
+                      );
+                      const canAbsent = canTransitionAttendance(
+                        stu.attendanceStatus,
+                        'absent'
+                      );
+                      const isBoarded = stu.attendanceStatus === 'boarded';
+                      const isDropped = stu.attendanceStatus === 'dropped_off';
+                      const isAbsent = stu.attendanceStatus === 'absent';
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void markAttendance({
-                          studentId: stu.id,
-                          busId: bus.id,
-                          status: 'dropped_off',
-                          recordedBy: bus.driverName,
-                          note: 'Tài xế xác nhận đã xuống xe an toàn',
-                        })
-                      }
-                      className={cn(
-                        'flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-bold transition active:scale-95',
-                        stu.attendanceStatus === 'dropped_off'
-                          ? 'bg-blue-600 text-white shadow-xs'
-                          : 'border border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100'
-                      )}
-                    >
-                      <UserMinus className="h-4 w-4" />
-                      <span>Xuống xe</span>
-                    </button>
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            disabled={!canBoard}
+                            title={
+                              canBoard
+                                ? 'Đánh dấu học sinh đã lên xe'
+                                : getInvalidAttendanceTransitionReason(
+                                    stu.attendanceStatus,
+                                    'boarded'
+                                  )
+                            }
+                            onClick={() =>
+                              void markAttendance({
+                                studentId: stu.id,
+                                busId: bus.id,
+                                status: 'boarded',
+                                recordedBy: bus.driverName,
+                                note: 'Tài xế xác nhận đã lên xe',
+                              })
+                            }
+                            className={cn(
+                              'flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-bold transition',
+                              isBoarded
+                                ? 'bg-emerald-600 text-white shadow-xs'
+                                : canBoard
+                                  ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 active:scale-95'
+                                  : 'cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400 opacity-60'
+                            )}
+                          >
+                            <UserCheck className="h-4 w-4" />
+                            <span>Lên xe</span>
+                          </button>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void markAttendance({
-                          studentId: stu.id,
-                          busId: bus.id,
-                          status: 'absent',
-                          recordedBy: bus.driverName,
-                          note: 'Học sinh không có mặt tại trạm đón',
-                        })
-                      }
-                      className={cn(
-                        'flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-bold transition active:scale-95',
-                        stu.attendanceStatus === 'absent'
-                          ? 'bg-slate-700 text-white shadow-xs'
-                          : 'border border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200'
-                      )}
-                    >
-                      <UserX className="h-4 w-4" />
-                      <span>Vắng</span>
-                    </button>
+                          <button
+                            type="button"
+                            disabled={!canDrop}
+                            title={
+                              canDrop
+                                ? 'Đánh dấu học sinh đã xuống xe an toàn'
+                                : getInvalidAttendanceTransitionReason(
+                                    stu.attendanceStatus,
+                                    'dropped_off'
+                                  )
+                            }
+                            onClick={() =>
+                              void markAttendance({
+                                studentId: stu.id,
+                                busId: bus.id,
+                                status: 'dropped_off',
+                                recordedBy: bus.driverName,
+                                note: 'Tài xế xác nhận đã xuống xe an toàn',
+                              })
+                            }
+                            className={cn(
+                              'flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-bold transition',
+                              isDropped
+                                ? 'bg-blue-600 text-white shadow-xs'
+                                : canDrop
+                                  ? 'border border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100 active:scale-95'
+                                  : 'cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400 opacity-60'
+                            )}
+                          >
+                            <UserMinus className="h-4 w-4" />
+                            <span>Xuống xe</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={!canAbsent}
+                            title={
+                              canAbsent
+                                ? 'Đánh dấu học sinh vắng mặt'
+                                : getInvalidAttendanceTransitionReason(
+                                    stu.attendanceStatus,
+                                    'absent'
+                                  )
+                            }
+                            onClick={() =>
+                              void markAttendance({
+                                studentId: stu.id,
+                                busId: bus.id,
+                                status: 'absent',
+                                recordedBy: bus.driverName,
+                                note: 'Học sinh không có mặt tại trạm đón',
+                              })
+                            }
+                            className={cn(
+                              'flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2 py-2.5 text-xs font-bold transition',
+                              isAbsent
+                                ? 'bg-slate-700 text-white shadow-xs'
+                                : canAbsent
+                                  ? 'border border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200 active:scale-95'
+                                  : 'cursor-not-allowed border border-slate-200 bg-slate-100 text-slate-400 opacity-60'
+                            )}
+                          >
+                            <UserX className="h-4 w-4" />
+                            <span>Vắng</span>
+                          </button>
+                        </>
+                      );
+                    })()}
                   </div>
 
                   {(stu.boardedAt || stu.droppedOffAt) && (

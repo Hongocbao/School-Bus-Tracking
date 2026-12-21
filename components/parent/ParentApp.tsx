@@ -1,11 +1,13 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertTriangle,
   Bus as BusIcon,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Gauge,
   GraduationCap,
   MapPin,
@@ -16,11 +18,19 @@ import {
   School,
   ShieldCheck,
   UserCheck,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
+import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
-import { calculateEtaToStop } from '@/services';
+import {
+  calculateEtaToStop,
+  liveGpsService,
+  toLiveBusCode,
+} from '@/services';
 import { SCHOOL_INFO } from '@/data/mock';
 import { BusMap } from '@/components/map/BusMap';
+import { Bus, LiveGpsPayload } from '@/types';
 import {
   ATTENDANCE_STATUS_META,
   BUS_STATUS_META,
@@ -31,7 +41,11 @@ import {
   INCIDENT_SEVERITY_META,
 } from '@/lib/utils';
 
+const STALE_WARNING_SEC = 15;
+const SIGNAL_LOST_SEC = 30;
+
 export function ParentApp() {
+  const { session } = useAuth();
   const {
     snapshot,
     simRunning,
@@ -39,19 +53,139 @@ export function ParentApp() {
     toggleSimulation,
   } = useTracking();
 
-  // Mặc định chọn bé Trần Minh Anh (đang chờ đón trên tuyến 01) để phụ huynh thấy ngay ETA trực quan!
-  const [selectedStudentId, setSelectedStudentId] = useState<string>(
-    snapshot.students.find((s) => s.id === 'stu-02')?.id ??
-      snapshot.students[0]?.id ??
-      ''
-  );
+  // BẢO MẬT DỮ LIỆU PHỤ HUYNH: Chỉ hiển thị đúng con của tài khoản phụ huynh đang đăng nhập
+  const myChildren = useMemo(() => {
+    if (!session || session.role !== 'parent') return [];
+    const sessionPhone = session.parentPhone?.replace(/\D/g, '') ?? '';
+    return snapshot.students.filter((s) => {
+      const byId = Boolean(session.studentIds?.includes(s.id));
+      const byPhone =
+        Boolean(sessionPhone) &&
+        s.parentPhone.replace(/\D/g, '') === sessionPhone;
+      return byId || byPhone;
+    });
+  }, [snapshot.students, session]);
+
+  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  const [livePayload, setLivePayload] = useState<LiveGpsPayload | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (
+      myChildren.length > 0 &&
+      !myChildren.some((c) => c.id === selectedStudentId)
+    ) {
+      setSelectedStudentId(myChildren[0].id);
+    }
+  }, [myChildren, selectedStudentId]);
+
+  // Đồng hồ đếm từng giây để xác định Trực tuyến / Tín hiệu chậm / Mất tín hiệu
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   const student =
-    snapshot.students.find((s) => s.id === selectedStudentId) ??
-    snapshot.students[0];
+    myChildren.find((s) => s.id === selectedStudentId) ?? myChildren[0] ?? null;
 
   const route = snapshot.routes.find((r) => r.id === student?.routeId);
-  const bus = snapshot.buses.find((b) => b.routeId === student?.routeId);
+  const storeBus = snapshot.buses.find((b) => b.routeId === student?.routeId);
+  const busCode = storeBus ? toLiveBusCode(storeBus.id) : null;
+
+  // Lắng nghe tín hiệu GPS live từ Firebase RTDB / LiveGpsService cho đúng xe của con
+  useEffect(() => {
+    setLivePayload(null);
+    if (!busCode) return;
+    const unsub = liveGpsService.subscribeLive(busCode, (payload) => {
+      setLivePayload(payload);
+    });
+    return () => unsub();
+  }, [busCode]);
+
+  // Hợp nhất tọa độ & tốc độ trực tiếp từ Firebase RTDB vào dữ liệu xe của con
+  const bus: Bus | undefined = useMemo(() => {
+    if (!storeBus) return undefined;
+    if (!livePayload) return storeBus;
+    return {
+      ...storeBus,
+      currentLat: livePayload.lat,
+      currentLng: livePayload.lng,
+      speedKmh: livePayload.speedKmh,
+      heading: livePayload.heading,
+      status:
+        livePayload.status === 'running'
+          ? storeBus.status === 'delayed'
+            ? 'delayed'
+            : 'running'
+          : storeBus.status,
+      tripStatus:
+        livePayload.status === 'completed'
+          ? 'completed'
+          : livePayload.status === 'running'
+            ? 'in_progress'
+            : storeBus.tripStatus,
+      lastUpdatedAt: new Date(livePayload.updatedAt).toISOString(),
+    };
+  }, [storeBus, livePayload]);
+
+  const secondsSinceLive = useMemo(() => {
+    if (livePayload) {
+      return Math.max(0, Math.floor((nowMs - livePayload.updatedAt) / 1000));
+    }
+    if (bus?.lastUpdatedAt) {
+      const ts = new Date(bus.lastUpdatedAt).getTime();
+      if (!Number.isNaN(ts)) {
+        return Math.max(0, Math.floor((nowMs - ts) / 1000));
+      }
+    }
+    return null;
+  }, [livePayload, bus?.lastUpdatedAt, nowMs]);
+
+  const signalStatus = useMemo(() => {
+    if (bus?.tripStatus === 'completed') {
+      return {
+        state: 'online' as const,
+        label: 'Trực tuyến • Đã đến trường',
+        badgeClass: 'border-emerald-400/40 bg-emerald-500/20 text-emerald-300',
+        dotClass: 'bg-emerald-400',
+        isLost: false,
+      };
+    }
+    if (secondsSinceLive === null) {
+      return {
+        state: 'waiting' as const,
+        label: 'Chờ tín hiệu GPS',
+        badgeClass: 'border-slate-600 bg-slate-800 text-slate-300',
+        dotClass: 'bg-slate-400',
+        isLost: false,
+      };
+    }
+    if (secondsSinceLive > SIGNAL_LOST_SEC) {
+      return {
+        state: 'lost' as const,
+        label: `Mất tín hiệu (${secondsSinceLive}s)`,
+        badgeClass: 'border-rose-400/50 bg-rose-500/25 text-rose-200',
+        dotClass: 'bg-rose-400',
+        isLost: true,
+      };
+    }
+    if (secondsSinceLive > STALE_WARNING_SEC) {
+      return {
+        state: 'weak' as const,
+        label: `Tín hiệu chậm (${secondsSinceLive}s)`,
+        badgeClass: 'border-amber-400/50 bg-amber-500/20 text-amber-200',
+        dotClass: 'bg-amber-400',
+        isLost: false,
+      };
+    }
+    return {
+      state: 'online' as const,
+      label: `Trực tuyến (${secondsSinceLive}s trước)`,
+      badgeClass: 'border-emerald-400/40 bg-emerald-500/20 text-emerald-300',
+      dotClass: 'bg-emerald-400 animate-pulse',
+      isLost: false,
+    };
+  }, [bus?.tripStatus, secondsSinceLive]);
 
   const routeStops = useMemo(() => {
     if (!student?.routeId) return [];
@@ -61,7 +195,8 @@ export function ParentApp() {
   }, [snapshot.stops, student?.routeId]);
 
   const pickupStop = routeStops.find((s) => s.id === student?.stopId);
-  const schoolStop = routeStops.find((s) => s.isSchool) ?? routeStops[routeStops.length - 1];
+  const schoolStop =
+    routeStops.find((s) => s.isSchool) ?? routeStops[routeStops.length - 1];
 
   const etaToPickup = useMemo(
     () => calculateEtaToStop(bus, route, routeStops, pickupStop),
@@ -74,8 +209,7 @@ export function ParentApp() {
   );
 
   const childLogs = useMemo(
-    () =>
-      snapshot.attendanceLogs.filter((l) => l.studentId === student?.id),
+    () => snapshot.attendanceLogs.filter((l) => l.studentId === student?.id),
     [snapshot.attendanceLogs, student?.id]
   );
 
@@ -89,8 +223,16 @@ export function ParentApp() {
 
   if (!student) {
     return (
-      <div className="mx-auto max-w-4xl px-4 py-12 text-center text-sm text-slate-500">
-        Chưa có hồ sơ học sinh trong hệ thống.
+      <div className="mx-auto max-w-4xl px-4 py-12 text-center">
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-2xs">
+          <p className="text-base font-bold text-slate-900">
+            Chưa có hồ sơ học sinh gắn với tài khoản phụ huynh này
+          </p>
+          <p className="mt-1 text-sm text-slate-500">
+            Vui lòng liên hệ văn phòng nhà trường ({SCHOOL_INFO.hotline}) để
+            liên kết hồ sơ con của bạn.
+          </p>
+        </div>
       </div>
     );
   }
@@ -106,7 +248,7 @@ export function ParentApp() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
-      {/* Thanh chọn học sinh (dành cho gia đình có nhiều bé hoặc chuyển hồ sơ demo) */}
+      {/* Header Phụ huynh — chỉ hiển thị con của chính phụ huynh đang đăng nhập */}
       <div className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs sm:flex-row sm:items-center">
         <div className="flex items-center gap-3">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
@@ -122,46 +264,70 @@ export function ParentApp() {
           </div>
         </div>
 
-        <div className="w-full sm:w-80">
-          <label
-            htmlFor="parent-student-select"
-            className="mb-1 block text-[11px] font-bold text-slate-500"
-          >
-            Chọn hồ sơ con đang theo dõi
-          </label>
-          <select
-            id="parent-student-select"
-            value={student.id}
-            onChange={(e) => setSelectedStudentId(e.target.value)}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-bold text-slate-900 outline-none focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-200"
-          >
-            {snapshot.students.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.fullName} ({s.grade}) —{' '}
-                {ATTENDANCE_STATUS_META[s.attendanceStatus].shortLabel}
-              </option>
-            ))}
-          </select>
-        </div>
+        {/* Nếu gia đình có nhiều hơn 1 bé mới hiển thị select (chỉ gồm các con của mình) */}
+        {myChildren.length > 1 ? (
+          <div className="w-full sm:w-80">
+            <label
+              htmlFor="parent-student-select"
+              className="mb-1 block text-[11px] font-bold text-slate-500"
+            >
+              Chọn bé trong gia đình ({myChildren.length} bé)
+            </label>
+            <select
+              id="parent-student-select"
+              value={student.id}
+              onChange={(e) => setSelectedStudentId(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-bold text-slate-900 outline-none focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-200"
+            >
+              {myChildren.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.fullName} ({s.grade}) —{' '}
+                  {ATTENDANCE_STATUS_META[s.attendanceStatus].shortLabel}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs">
+              <span className="font-bold text-slate-900">
+                Bé {student.fullName}
+              </span>
+              <span className="mx-1.5 text-slate-300">•</span>
+              <span className="font-semibold text-slate-600">
+                {student.grade}
+              </span>
+            </div>
+            {busCode && (
+              <Link
+                href={`/track?bus=${encodeURIComponent(busCode)}`}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-slate-800"
+              >
+                <span>Bản đồ toàn màn hình</span>
+                <ExternalLink className="h-3.5 w-3.5 text-amber-400" />
+              </Link>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Cảnh báo sự cố tuyến (nếu tài xế báo sự cố) */}
       {activeBusIncidents.length > 0 && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4">
+        <div
+          role="alert"
+          className="space-y-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-4"
+        >
           {activeBusIncidents.map((inc) => {
             const sev = INCIDENT_SEVERITY_META[inc.severity];
             return (
-              <div
-                key={inc.id}
-                className="flex items-start gap-3"
-              >
+              <div key={inc.id} className="flex items-start gap-3">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white">
                   <AlertTriangle className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-extrabold uppercase text-rose-700">
-                      Thông báo từ xe {inc.busPlate}
+                    <span className="text-xs font-extrabold text-rose-700">
+                      Cảnh báo sự cố từ xe {inc.busPlate}
                     </span>
                     <span
                       className={cn(
@@ -190,7 +356,7 @@ export function ParentApp() {
         </div>
       )}
 
-      {/* Hero Trạng thái Điểm danh & ETA */}
+      {/* Hero Trạng thái Điểm danh & ETA + Huy hiệu tín hiệu GPS trực tiếp */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Card trạng thái điểm danh của con */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-5">
@@ -241,7 +407,6 @@ export function ParentApp() {
             </p>
           </div>
 
-          {/* Thông tin trạm đón cố định */}
           <div className="mt-4 flex items-start gap-2.5 rounded-xl bg-slate-50 p-3 text-xs">
             <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
             <div>
@@ -255,16 +420,35 @@ export function ParentApp() {
           </div>
         </div>
 
-        {/* Card ETA trực tiếp */}
+        {/* Card ETA trực tiếp + Huy hiệu Trực tuyến / Tín hiệu chậm / Mất tín hiệu */}
         <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-900 p-5 text-white shadow-sm lg:col-span-7">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
                   <Navigation className="h-3 w-3" />
                   {trackingSchoolDestination
                     ? 'ETA ĐẾN TRƯỜNG HỌC'
                     : 'ETA ĐẾN TRẠM ĐÓN CỦA CON'}
+                </span>
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold',
+                    signalStatus.badgeClass
+                  )}
+                >
+                  {signalStatus.isLost ? (
+                    <WifiOff className="h-3 w-3" />
+                  ) : (
+                    <Wifi className="h-3 w-3" />
+                  )}
+                  <span
+                    className={cn(
+                      'h-1.5 w-1.5 rounded-full',
+                      signalStatus.dotClass
+                    )}
+                  />
+                  <span>{signalStatus.label}</span>
                 </span>
                 {busStatusMeta && (
                   <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-300">
@@ -308,12 +492,12 @@ export function ParentApp() {
             )}
           </div>
 
-          <div className="my-5 grid grid-cols-3 gap-3">
-            <div className="rounded-xl bg-slate-800/90 p-3.5">
+          <div className="my-5 grid grid-cols-3 gap-2.5 sm:gap-3">
+            <div className="rounded-xl bg-slate-800/90 p-3 sm:p-3.5">
               <p className="text-[11px] font-medium text-slate-400">
                 Thời gian dự kiến
               </p>
-              <p className="mt-1 font-mono text-2xl font-extrabold text-amber-400 sm:text-3xl">
+              <p className="mt-1 font-mono text-xl font-extrabold text-amber-400 sm:text-3xl">
                 {primaryEta.arrived
                   ? 'Đến nơi'
                   : primaryEta.passed
@@ -321,22 +505,24 @@ export function ParentApp() {
                     : `${primaryEta.etaMinutes} phút`}
               </p>
             </div>
-            <div className="rounded-xl bg-slate-800/90 p-3.5">
+            <div className="rounded-xl bg-slate-800/90 p-3 sm:p-3.5">
               <p className="text-[11px] font-medium text-slate-400">
-                Khoảng cách còn lại
+                Khoảng cách
               </p>
-              <p className="mt-1 font-mono text-2xl font-extrabold text-white sm:text-3xl">
+              <p className="mt-1 font-mono text-xl font-extrabold text-white sm:text-3xl">
                 {primaryEta.distanceKm.toFixed(1)}{' '}
-                <span className="text-sm font-semibold text-slate-400">km</span>
+                <span className="text-xs font-semibold text-slate-400 sm:text-sm">
+                  km
+                </span>
               </p>
             </div>
-            <div className="rounded-xl bg-slate-800/90 p-3.5">
+            <div className="rounded-xl bg-slate-800/90 p-3 sm:p-3.5">
               <p className="text-[11px] font-medium text-slate-400">
-                Tốc độ xe hiện tại
+                Tốc độ xe
               </p>
-              <p className="mt-1 flex items-baseline gap-1 font-mono text-2xl font-extrabold text-emerald-400 sm:text-3xl">
+              <p className="mt-1 flex items-baseline gap-1 font-mono text-xl font-extrabold text-emerald-400 sm:text-3xl">
                 {bus?.speedKmh ?? 0}
-                <span className="text-xs font-semibold text-slate-400">
+                <span className="text-[11px] font-semibold text-slate-400">
                   km/h
                 </span>
               </p>
@@ -365,7 +551,7 @@ export function ParentApp() {
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                 <BusIcon className="h-4 w-4 text-amber-600" />
-                <span>Vị trí xe buýt trực tiếp (OpenStreetMap)</span>
+                <span>Vị trí xe buýt chở con trực tiếp (OpenStreetMap)</span>
               </div>
               <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-500">
                 <span className="flex items-center gap-1">
@@ -387,8 +573,9 @@ export function ParentApp() {
               incidents={activeBusIncidents}
               selectedBusId={bus?.id ?? null}
               highlightedStopId={pickupStop?.id ?? null}
-              followSelectedBus={isTrackingBusSimulating}
-              heightClassName="h-[420px] sm:h-[460px]"
+              followSelectedBus={isTrackingBusSimulating || signalStatus.state === 'online'}
+              isSignalLost={signalStatus.isLost}
+              heightClassName="h-[400px] sm:h-[460px]"
             />
           </div>
 
@@ -435,7 +622,8 @@ export function ParentApp() {
               </div>
             ) : (
               <p className="text-xs text-slate-500">
-                Chưa có bản ghi điểm danh mới trong hôm nay. Khi tài xế xác nhận bé lên/xuống xe, thông tin sẽ hiển thị tức thời tại đây.
+                Chưa có bản ghi điểm danh mới trong hôm nay. Khi tài xế xác nhận
+                bé lên/xuống xe, thông tin sẽ hiển thị tức thời tại đây.
               </p>
             )}
           </div>
@@ -446,7 +634,7 @@ export function ParentApp() {
           {bus && (
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Thông tin xe & Tài xế
+                Thông tin xe chở con & Tài xế
               </h3>
               <div className="mt-3 flex items-center justify-between">
                 <div>

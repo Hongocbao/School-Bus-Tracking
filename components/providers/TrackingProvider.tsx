@@ -325,7 +325,8 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
         }
       },
       endTrip: async (busId) => {
-        if (gpsSimulator.getState().targetBusId === busId) {
+        const sim = gpsSimulator.getState();
+        if (sim.running && (sim.targetBusId === busId || sim.targetBusId === null)) {
           gpsSimulator.stop();
         }
         const bus = await trackingStore.endTrip(busId);
@@ -338,20 +339,26 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
         }
       },
       markAttendance: async (params) => {
-        const log = await trackingStore.markStudentAttendance(params);
-        if (log) {
-          const statusLabels: Record<AttendanceStatus, string> = {
-            waiting: 'Chờ đón',
-            boarded: 'Đã lên xe',
-            dropped_off: 'Đã xuống xe',
-            absent: 'Vắng mặt',
-          };
+        const { log, error } = await trackingStore.markStudentAttendance(params);
+        if (error || !log) {
           pushToast({
-            type: 'success',
-            title: `Điểm danh: ${log.studentName}`,
-            description: `Trạng thái mới: ${statusLabels[params.status]} (${log.stopName}).`,
+            type: 'error',
+            title: 'Không thể chuyển trạng thái điểm danh',
+            description: error ?? 'Vui lòng kiểm tra đúng quy trình lên/xuống xe.',
           });
+          return;
         }
+        const statusLabels: Record<AttendanceStatus, string> = {
+          waiting: 'Chờ đón',
+          boarded: 'Đã lên xe',
+          dropped_off: 'Đã xuống xe',
+          absent: 'Vắng mặt',
+        };
+        pushToast({
+          type: 'success',
+          title: `Điểm danh: ${log.studentName}`,
+          description: `Trạng thái mới: ${statusLabels[params.status]} (${log.stopName}).`,
+        });
       },
       reportIncident: async (input) => {
         const alert = await trackingStore.reportIncident(input);

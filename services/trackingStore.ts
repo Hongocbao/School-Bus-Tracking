@@ -1,4 +1,10 @@
+import { onValue, ref, set } from 'firebase/database';
 import { createInitialSnapshot, SCHOOL_INFO } from '@/data/mock';
+import {
+  canTransitionAttendance,
+  getInvalidAttendanceTransitionReason,
+} from '@/lib/attendanceRules';
+import { getFirebaseDatabase, isFirebaseConfigured } from '@/lib/firebase';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 import { generateId } from '@/lib/utils';
 import {
@@ -44,6 +50,9 @@ class TrackingStore {
   private initialized = false;
   private mode: BackendMode = isSupabaseConfigured ? 'supabase' : 'demo_local';
   private lastSupabaseGpsPush = new Map<string, number>();
+  private lastFirebaseSyncMs = 0;
+  private lastWrittenRev = '';
+  private firebaseReady = false;
 
   public getMode(): BackendMode {
     return this.mode;
@@ -60,7 +69,7 @@ class TrackingStore {
     };
   }
 
-  private emit(broadcast = true) {
+  private emit(broadcast = true, syncFirebaseNow = true) {
     this.snapshot = {
       ...this.snapshot,
       lastUpdatedAt: new Date().toISOString(),
@@ -76,7 +85,28 @@ class TrackingStore {
         // Bỏ qua nếu trình duyệt đóng channel
       }
     }
+    if (broadcast && isFirebaseConfigured && !isSupabaseConfigured) {
+      this.pushSnapshotToFirebase(syncFirebaseNow);
+    }
     this.listeners.forEach((fn) => fn(this.snapshot));
+  }
+
+  private pushSnapshotToFirebase(immediate: boolean) {
+    const db = getFirebaseDatabase();
+    if (!db || !this.firebaseReady) return;
+    const now = Date.now();
+    if (!immediate && now - this.lastFirebaseSyncMs < 2500) {
+      return;
+    }
+    this.lastFirebaseSyncMs = now;
+    const rev = `${now}-${Math.random().toString(36).slice(2, 7)}`;
+    this.lastWrittenRev = rev;
+    void set(ref(db, 'appState/snapshot'), {
+      ...this.snapshot,
+      _rev: rev,
+    }).catch(() => {
+      // Giữ optimistic state nếu mạng chập chờn
+    });
   }
 
   private saveToLocalStorage() {
@@ -131,9 +161,53 @@ class TrackingStore {
       } else {
         this.mode = 'demo_local';
       }
+    } else if (isFirebaseConfigured) {
+      // 4. Đồng bộ toàn bộ trạng thái nghiệp vụ (xe, tuyến, học sinh, điểm danh, sự cố) qua Firebase RTDB
+      this.subscribeFirebaseAppState();
     }
 
     this.listeners.forEach((fn) => fn(this.snapshot));
+  }
+
+  private subscribeFirebaseAppState() {
+    const db = getFirebaseDatabase();
+    if (!db) return;
+
+    const appRef = ref(db, 'appState/snapshot');
+    onValue(
+      appRef,
+      (snap) => {
+        const val = snap.val() as (TrackingSnapshot & { _rev?: string }) | null;
+        this.firebaseReady = true;
+        if (!val || !Array.isArray(val.buses) || val.buses.length === 0) {
+          // Khởi tạo dữ liệu mẫu lần đầu lên Firebase RTDB
+          this.pushSnapshotToFirebase(true);
+          return;
+        }
+        if (val._rev && val._rev === this.lastWrittenRev) {
+          return;
+        }
+        const normalized: TrackingSnapshot = {
+          buses: Array.isArray(val.buses) ? val.buses : this.snapshot.buses,
+          routes: Array.isArray(val.routes) ? val.routes : this.snapshot.routes,
+          stops: Array.isArray(val.stops) ? val.stops : this.snapshot.stops,
+          students: Array.isArray(val.students)
+            ? val.students
+            : this.snapshot.students,
+          attendanceLogs: Array.isArray(val.attendanceLogs)
+            ? val.attendanceLogs
+            : [],
+          incidents: Array.isArray(val.incidents) ? val.incidents : [],
+          lastUpdatedAt: val.lastUpdatedAt ?? new Date().toISOString(),
+        };
+        this.snapshot = normalized;
+        this.saveToLocalStorage();
+        this.listeners.forEach((fn) => fn(this.snapshot));
+      },
+      () => {
+        this.firebaseReady = false;
+      }
+    );
   }
 
   private async loadFromSupabase(): Promise<boolean> {
@@ -678,12 +752,25 @@ class TrackingStore {
     status: AttendanceStatus;
     recordedBy: string;
     note?: string;
-  }): Promise<AttendanceLog | null> {
+  }): Promise<{ log: AttendanceLog | null; error?: string }> {
     const student = this.snapshot.students.find(
       (s) => s.id === params.studentId
     );
     const bus = this.snapshot.buses.find((b) => b.id === params.busId);
-    if (!student || !bus) return null;
+    if (!student || !bus) {
+      return { log: null, error: 'Không tìm thấy học sinh hoặc xe buýt tương ứng.' };
+    }
+
+    // Kiểm tra quy trình chuyển trạng thái điểm danh hợp lệ
+    if (!canTransitionAttendance(student.attendanceStatus, params.status)) {
+      return {
+        log: null,
+        error: getInvalidAttendanceTransitionReason(
+          student.attendanceStatus,
+          params.status
+        ),
+      };
+    }
 
     const stop = this.snapshot.stops.find((s) => s.id === student.stopId);
     const now = new Date().toISOString();
@@ -728,7 +815,7 @@ class TrackingStore {
       ),
       attendanceLogs: [log, ...this.snapshot.attendanceLogs].slice(0, 120),
     };
-    this.emit(true);
+    this.emit(true, true);
 
     const supabase = getSupabaseClient();
     if (supabase) {
@@ -742,7 +829,7 @@ class TrackingStore {
           .insert(mapAttendanceLogToDb(log));
       });
     }
-    return log;
+    return { log };
   }
 
   // ==========================================================================
@@ -902,7 +989,7 @@ class TrackingStore {
         return updatedBus;
       }),
     };
-    this.emit(true);
+    this.emit(true, false);
 
     // Giảm tần suất ghi DB Supabase (tối đa 1 lần mỗi 3 giây/xe) để tối ưu băng thông
     if (this.mode === 'supabase' && updatedBus) {

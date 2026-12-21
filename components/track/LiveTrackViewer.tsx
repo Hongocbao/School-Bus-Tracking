@@ -27,6 +27,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
 import { BusMap } from '@/components/map/BusMap';
 import { SCHOOL_INFO } from '@/data/mock';
@@ -51,6 +52,7 @@ const SIGNAL_LOST_SEC = 30;
 export function LiveTrackViewer() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { session, authReady } = useAuth();
   const {
     snapshot,
     simRunning,
@@ -59,7 +61,38 @@ export function LiveTrackViewer() {
     pushToast,
   } = useTracking();
 
-  const initialBusParam = searchParams.get('bus') || 'BUS-01';
+  // Xác định danh sách xe được phép xem theo đúng phân quyền RBAC
+  const allowedBuses = useMemo(() => {
+    if (!session) return snapshot.buses;
+    if (session.role === 'admin') return snapshot.buses;
+    if (session.role === 'driver') {
+      const assigned = snapshot.buses.filter((b) => b.id === session.busId);
+      return assigned.length > 0 ? assigned : snapshot.buses.slice(0, 1);
+    }
+    // Phụ huynh chỉ được xem đúng xe chở con của mình
+    const phoneDigits = session.parentPhone?.replace(/\D/g, '') ?? '';
+    const myChildRouteIds = new Set(
+      snapshot.students
+        .filter(
+          (s) =>
+            Boolean(session.studentIds?.includes(s.id)) ||
+            (Boolean(phoneDigits) &&
+              s.parentPhone.replace(/\D/g, '') === phoneDigits)
+        )
+        .map((s) => s.routeId)
+    );
+    const assigned = snapshot.buses.filter(
+      (b) => b.routeId && myChildRouteIds.has(b.routeId)
+    );
+    return assigned.length > 0 ? assigned : snapshot.buses.slice(0, 1);
+  }, [session, snapshot.buses, snapshot.students]);
+
+  const allowedBusCodes = useMemo(
+    () => allowedBuses.map((b) => toLiveBusCode(b.id)),
+    [allowedBuses]
+  );
+
+  const initialBusParam = searchParams.get('bus') || allowedBusCodes[0] || 'BUS-01';
   const [busCode, setBusCode] = useState<string>(() =>
     toLiveBusCode(initialBusParam)
   );
@@ -79,13 +112,36 @@ export function LiveTrackViewer() {
   const [pickingTargetOnMap, setPickingTargetOnMap] = useState(false);
   const [locatingViewer, setLocatingViewer] = useState(false);
 
-  // Đồng bộ khi URL ?bus=... thay đổi
+  // Đồng bộ & kiểm soát quyền xem đúng xe khi URL ?bus=... thay đổi
   useEffect(() => {
-    const param = searchParams.get('bus');
-    if (param) {
-      setBusCode(toLiveBusCode(param));
+    if (!authReady) return;
+    const rawParam = searchParams.get('bus');
+    const requestedCode = rawParam
+      ? toLiveBusCode(rawParam)
+      : allowedBusCodes[0] ?? 'BUS-01';
+
+    if (
+      session &&
+      (session.role === 'parent' || session.role === 'driver') &&
+      allowedBusCodes.length > 0 &&
+      !allowedBusCodes.includes(requestedCode)
+    ) {
+      const fallbackCode = allowedBusCodes[0];
+      setBusCode(fallbackCode);
+      pushToast({
+        type: 'warning',
+        title: 'Giới hạn quyền theo dõi xe buýt',
+        description:
+          session.role === 'parent'
+            ? `Phụ huynh chỉ có quyền theo dõi xe đưa đón con của mình (${fallbackCode}).`
+            : `Tài xế chỉ theo dõi xe được phân công (${fallbackCode}).`,
+      });
+      router.replace(`/track?bus=${encodeURIComponent(fallbackCode)}`);
+      return;
     }
-  }, [searchParams]);
+
+    setBusCode(requestedCode);
+  }, [authReady, searchParams, session, allowedBusCodes, pushToast, router]);
 
   // Đồng hồ đếm từng giây để cảnh báo mất tín hiệu GPS
   useEffect(() => {
@@ -389,21 +445,27 @@ export function LiveTrackViewer() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={busCode}
-            onChange={(e) => handleSwitchBus(e.target.value)}
-            aria-label="Chọn mã xe cần theo dõi"
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-900 outline-none focus:border-amber-500"
-          >
-            {snapshot.buses.map((b) => {
-              const code = toLiveBusCode(b.id);
-              return (
-                <option key={b.id} value={code}>
-                  {code} — {b.plateNumber} ({b.driverName})
-                </option>
-              );
-            })}
-          </select>
+          {allowedBuses.length > 1 ? (
+            <select
+              value={busCode}
+              onChange={(e) => handleSwitchBus(e.target.value)}
+              aria-label="Chọn mã xe cần theo dõi"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-900 outline-none focus:border-amber-500"
+            >
+              {allowedBuses.map((b) => {
+                const code = toLiveBusCode(b.id);
+                return (
+                  <option key={b.id} value={code}>
+                    {code} — {b.plateNumber} ({b.driverName})
+                  </option>
+                );
+              })}
+            </select>
+          ) : (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800">
+              {busCode} — {effectiveBus.plateNumber}
+            </div>
+          )}
 
           {storeBus && (
             <button
@@ -443,13 +505,39 @@ export function LiveTrackViewer() {
             <span>{copiedLink ? 'Đã copy' : 'Chia sẻ link'}</span>
           </button>
 
-          <Link
-            href="/driver"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
-          >
-            <Smartphone className="h-3.5 w-3.5 text-amber-400" />
-            <span>Mở máy Tài xế</span>
-          </Link>
+          {session?.role === 'admin' ? (
+            <Link
+              href="/admin"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              <BusIcon className="h-3.5 w-3.5 text-amber-400" />
+              <span>Về Quản trị</span>
+            </Link>
+          ) : session?.role === 'parent' ? (
+            <Link
+              href="/parent"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              <BusIcon className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Về trang Phụ huynh</span>
+            </Link>
+          ) : session?.role === 'driver' ? (
+            <Link
+              href="/driver"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              <Smartphone className="h-3.5 w-3.5 text-amber-400" />
+              <span>Về máy Tài xế</span>
+            </Link>
+          ) : (
+            <Link
+              href="/login"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              <Smartphone className="h-3.5 w-3.5 text-amber-400" />
+              <span>Đăng nhập</span>
+            </Link>
+          )}
         </div>
       </div>
 
