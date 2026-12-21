@@ -1,13 +1,18 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertTriangle,
   Bus as BusIcon,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   Clock,
-  Crosshair,
+  Compass,
+  Copy,
+  ExternalLink,
+  Filter,
   Gauge,
   Map as MapIcon,
   MapPin,
@@ -15,19 +20,26 @@ import {
   Pause,
   Phone,
   Play,
+  Radio,
   School,
   Search,
   Send,
+  ShieldAlert,
   Square,
+  Sun,
   UserCheck,
   UserMinus,
   UserX,
+  Wifi,
 } from 'lucide-react';
 import { useTracking } from '@/hooks/useTracking';
 import {
   AttendanceStatus,
+  GpsFilterStats,
+  GpsTrailPoint,
   IncidentSeverity,
   IncidentType,
+  LiveGpsPayload,
 } from '@/types';
 import {
   ATTENDANCE_STATUS_META,
@@ -43,9 +55,24 @@ import {
 import { extractFieldErrors, incidentFormSchema } from '@/lib/validators';
 import { BusMap } from '@/components/map/BusMap';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { SimulationSpeed } from '@/services';
+import {
+  formatCompassDirection,
+  generateTripId,
+  getLiveTransportMode,
+  GpsNoiseFilter,
+  isInsecureMobileContext,
+  liveGpsService,
+  SimulationSpeed,
+  toLiveBusCode,
+} from '@/services';
 
 type DriverTab = 'trip' | 'attendance' | 'map' | 'incident';
+
+interface WakeLockSentinelLike {
+  released: boolean;
+  release: () => Promise<void>;
+  addEventListener?: (event: string, cb: () => void) => void;
+}
 
 const QUICK_INCIDENTS: {
   type: IncidentType;
@@ -85,6 +112,15 @@ const QUICK_INCIDENTS: {
   },
 ];
 
+const INITIAL_FILTER_STATS: GpsFilterStats = {
+  totalReceived: 0,
+  acceptedCount: 0,
+  rejectedAccuracy: 0,
+  rejectedJitter: 0,
+  rejectedSpike: 0,
+  lastRejectReason: null,
+};
+
 export function DriverApp() {
   const {
     snapshot,
@@ -92,6 +128,7 @@ export function DriverApp() {
     simSpeed,
     simTargetBusId,
     toggleSimulation,
+    stopSimulation,
     setSimSpeed,
     startTrip,
     endTrip,
@@ -106,11 +143,32 @@ export function DriverApp() {
   );
   const [activeTab, setActiveTab] = useState<DriverTab>('trip');
   const [confirmEndTrip, setConfirmEndTrip] = useState(false);
-  const [locatingGps, setLocatingGps] = useState(false);
+
+  // Trạng thái phát GPS thật ngoài đường + Wake Lock + Lọc nhiễu
+  const [isInsecureHttp, setIsInsecureHttp] = useState(false);
+  const [liveGpsActive, setLiveGpsActive] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [activeTripId, setActiveTripId] = useState<string>('');
+  const [lastLivePayload, setLastLivePayload] = useState<LiveGpsPayload | null>(
+    null
+  );
+  const [filterStats, setFilterStats] =
+    useState<GpsFilterStats>(INITIAL_FILTER_STATS);
+  const [trailPoints, setTrailPoints] = useState<GpsTrailPoint[]>([]);
+  const [wakeLockEnabled, setWakeLockEnabled] = useState(false);
+  const [wakeLockSupported, setWakeLockSupported] = useState(true);
+  const [copiedTrackLink, setCopiedTrackLink] = useState(false);
+
+  const watchIdRef = useRef<number | null>(null);
+  const noiseFilterRef = useRef<GpsNoiseFilter>(new GpsNoiseFilter());
+  const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
+  const wantWakeLockRef = useRef(false);
 
   // Attendance filter
   const [studentSearch, setStudentSearch] = useState('');
-  const [attendanceFilter, setAttendanceFilter] = useState<'all' | AttendanceStatus>('all');
+  const [attendanceFilter, setAttendanceFilter] = useState<
+    'all' | AttendanceStatus
+  >('all');
 
   // Incident form state
   const [incType, setIncType] = useState<IncidentType>('traffic_jam');
@@ -123,6 +181,9 @@ export function DriverApp() {
 
   const bus =
     snapshot.buses.find((b) => b.id === selectedBusId) ?? snapshot.buses[0];
+
+  const busCode = bus ? toLiveBusCode(bus.id) : 'BUS-01';
+  const liveTransport = getLiveTransportMode();
 
   const route = snapshot.routes.find((r) => r.id === bus?.routeId);
   const routeStops = useMemo(() => {
@@ -158,6 +219,266 @@ export function DriverApp() {
     [snapshot.incidents, bus?.id]
   );
 
+  // Kiểm tra HTTPS và Wake Lock API trên trình duyệt
+  useEffect(() => {
+    setIsInsecureHttp(isInsecureMobileContext());
+    if (typeof navigator !== 'undefined') {
+      setWakeLockSupported('wakeLock' in navigator);
+    }
+  }, []);
+
+  // Lắng nghe vệt đường đi hiện tại của xe đang chọn
+  useEffect(() => {
+    if (!bus) return;
+    const unsubLive = liveGpsService.subscribeLive(busCode, (payload) => {
+      if (payload) {
+        setLastLivePayload(payload);
+        if (!activeTripId) {
+          setActiveTripId(payload.tripId);
+        }
+      }
+    });
+    return () => unsubLive();
+  }, [bus, busCode, activeTripId]);
+
+  useEffect(() => {
+    if (!bus || !activeTripId) return;
+    const unsubTrail = liveGpsService.subscribeHistory(
+      busCode,
+      activeTripId,
+      (pts) => {
+        setTrailPoints(pts);
+      }
+    );
+    return () => unsubTrail();
+  }, [bus, busCode, activeTripId]);
+
+  // Wake Lock Helpers (Giữ sáng màn hình trên điện thoại ngoài đường)
+  const acquireWakeLock = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) {
+      setWakeLockSupported(false);
+      return false;
+    }
+    try {
+      const navWithWake = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> };
+      };
+      if (!navWithWake.wakeLock) return false;
+      const sentinel = await navWithWake.wakeLock.request('screen');
+      wakeLockRef.current = sentinel;
+      wantWakeLockRef.current = true;
+      setWakeLockEnabled(true);
+      sentinel.addEventListener?.('release', () => {
+        setWakeLockEnabled(false);
+      });
+      return true;
+    } catch {
+      setWakeLockEnabled(false);
+      return false;
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(async () => {
+    wantWakeLockRef.current = false;
+    if (wakeLockRef.current) {
+      try {
+        await wakeLockRef.current.release();
+      } catch {
+        // Bỏ qua
+      }
+      wakeLockRef.current = null;
+    }
+    setWakeLockEnabled(false);
+  }, []);
+
+  // Tự kích hoạt lại Wake Lock khi tài xế mở lại tab trình duyệt
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && wantWakeLockRef.current) {
+        void acquireWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [acquireWakeLock]);
+
+  // Dừng phát GPS thật an toàn
+  const stopRealGpsBroadcast = useCallback(
+    async (markCompleted = false) => {
+      if (
+        watchIdRef.current !== null &&
+        typeof navigator !== 'undefined' &&
+        navigator.geolocation
+      ) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      setLiveGpsActive(false);
+      await releaseWakeLock();
+
+      if (bus && lastLivePayload) {
+        await liveGpsService.publishLiveGps(
+          {
+            ...lastLivePayload,
+            busId: busCode,
+            tripId: activeTripId || lastLivePayload.tripId,
+            speedKmh: 0,
+            status: markCompleted ? 'completed' : 'stopped',
+            updatedAt: Date.now(),
+          },
+          false
+        );
+      }
+    },
+    [bus, busCode, activeTripId, lastLivePayload, releaseWakeLock]
+  );
+
+  // Cleanup khi unmount hoặc đổi xe
+  useEffect(() => {
+    return () => {
+      if (
+        watchIdRef.current !== null &&
+        typeof navigator !== 'undefined' &&
+        navigator.geolocation
+      ) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+      }
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => undefined);
+      }
+    };
+  }, []);
+
+  // Bắt đầu phát GPS thật ngoài đường (watchPosition + lọc nhiễu + giữ sáng màn hình)
+  const startRealGpsBroadcast = async () => {
+    if (!bus) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsError('Trình duyệt trên thiết bị này không hỗ trợ Geolocation GPS.');
+      pushToast({
+        type: 'error',
+        title: 'Thiết bị không hỗ trợ GPS',
+        description: 'Vui lòng dùng nút Giả lập chạy thử để kiểm tra.',
+      });
+      return;
+    }
+
+    if (isInsecureHttp) {
+      pushToast({
+        type: 'warning',
+        title: 'Cần truy cập qua HTTPS trên điện thoại',
+        description:
+          'Trình duyệt di động thường chặn GPS trên HTTP. Hãy deploy lên Vercel (HTTPS) để phát GPS ngoài đường.',
+      });
+    }
+
+    // Dừng mô phỏng nếu đang bật để tránh đè tọa độ thật
+    if (simRunning) {
+      stopSimulation();
+    }
+
+    setGpsError(null);
+    noiseFilterRef.current.reset();
+    setFilterStats(INITIAL_FILTER_STATS);
+
+    const tripId = generateTripId(busCode);
+    setActiveTripId(tripId);
+    setLiveGpsActive(true);
+
+    if (bus.tripStatus !== 'in_progress') {
+      await startTrip(bus.id);
+    }
+
+    const locked = await acquireWakeLock();
+    pushToast({
+      type: 'success',
+      title: `Đang phát GPS thật cho ${busCode}`,
+      description: locked
+        ? 'Đã bật bộ lọc nhiễu GPS và chế độ giữ sáng màn hình.'
+        : 'Đã bật bộ lọc nhiễu GPS (đang phát liên tục lên hệ thống).',
+    });
+
+    const id = navigator.geolocation.watchPosition(
+      (position) => {
+        setGpsError(null);
+        const result = noiseFilterRef.current.process({
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+          accuracy: position.coords.accuracy ?? 20,
+          speedMs: position.coords.speed,
+          heading: position.coords.heading,
+          timestamp: position.timestamp || Date.now(),
+        });
+
+        setFilterStats(result.stats);
+
+        if (!result.accepted) {
+          return;
+        }
+
+        const payload: LiveGpsPayload = {
+          busId: busCode,
+          tripId,
+          lat: result.lat,
+          lng: result.lng,
+          speedKmh: result.speedKmh,
+          heading: result.heading,
+          accuracy: result.accuracy,
+          status: result.speedKmh < 1.2 ? 'stopped' : 'running',
+          updatedAt: Date.now(),
+        };
+
+        setLastLivePayload(payload);
+        updateBusGps(bus.id, payload.lat, payload.lng, Math.round(payload.speedKmh));
+
+        // Chỉ append điểm mới vào vệt đường khi xe thực sự di chuyển (không phải heartbeat tại chỗ)
+        void liveGpsService.publishLiveGps(payload, !result.isHeartbeat);
+      },
+      (err) => {
+        let msg = 'Không thể lấy tín hiệu GPS.';
+        if (err.code === err.PERMISSION_DENIED) {
+          msg =
+            'Bạn chưa cấp quyền Vị trí (Location). Hãy mở Cài đặt trình duyệt để cho phép truy cập GPS.';
+        } else if (err.code === err.POSITION_UNAVAILABLE) {
+          msg =
+            'Không tìm thấy vệ tinh GPS. Hãy di chuyển ra nơi thoáng đãng ngoài trời.';
+        } else if (err.code === err.TIMEOUT) {
+          msg = 'Hết thời gian chờ tín hiệu GPS, đang tự động thử lại...';
+        }
+        setGpsError(msg);
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 1000,
+        timeout: 12000,
+      }
+    );
+
+    watchIdRef.current = id;
+  };
+
+  const handleCopyTrackUrl = async () => {
+    if (typeof window === 'undefined') return;
+    const url = `${window.location.origin}/track?bus=${encodeURIComponent(busCode)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedTrackLink(true);
+      pushToast({
+        type: 'success',
+        title: 'Đã sao chép đường dẫn theo dõi',
+        description: `Mở link ${url} trên máy thứ 2 để xem xe chạy trực tiếp.`,
+      });
+      setTimeout(() => setCopiedTrackLink(false), 2500);
+    } catch {
+      pushToast({
+        type: 'info',
+        title: 'Link theo dõi trực tiếp',
+        description: url,
+      });
+    }
+  };
+
   const currentStop = routeStops[bus?.currentStopIndex ?? 0];
   const isThisBusSimulating =
     simRunning && (simTargetBusId === null || simTargetBusId === bus?.id);
@@ -186,41 +507,18 @@ export function DriverApp() {
     (s) => s.attendanceStatus === 'absent'
   ).length;
 
-  const handleUseRealGps = () => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      pushToast({
-        type: 'error',
-        title: 'Trình duyệt không hỗ trợ GPS',
-        description: 'Vui lòng dùng nút Mô phỏng xe chạy (Simulate GPS) để thử nghiệm.',
-      });
-      return;
-    }
-    setLocatingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocatingGps(false);
-        const speedKmh = pos.coords.speed
-          ? Math.max(0, Math.round(pos.coords.speed * 3.6))
-          : 20;
-        updateBusGps(bus.id, pos.coords.latitude, pos.coords.longitude, speedKmh);
-        pushToast({
-          type: 'success',
-          title: 'Đã cập nhật tọa độ GPS thiết bị thật',
-          description: `${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`,
-        });
-      },
-      () => {
-        setLocatingGps(false);
-        pushToast({
-          type: 'error',
-          title: 'Không thể truy cập vị trí GPS',
-          description:
-            'Hãy cấp quyền vị trí trên trình duyệt hoặc dùng nút Mô phỏng xe chạy.',
-        });
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
-  };
+  const rejectedTotal =
+    filterStats.rejectedAccuracy +
+    filterStats.rejectedJitter +
+    filterStats.rejectedSpike;
+
+  const accuracyBadge = lastLivePayload
+    ? lastLivePayload.accuracy <= 18
+      ? { label: `±${lastLivePayload.accuracy}m • Rất tốt`, cls: 'bg-emerald-500/20 text-emerald-300' }
+      : lastLivePayload.accuracy <= 45
+        ? { label: `±${lastLivePayload.accuracy}m • Ổn định`, cls: 'bg-amber-500/20 text-amber-300' }
+        : { label: `±${lastLivePayload.accuracy}m • Tín hiệu yếu`, cls: 'bg-rose-500/20 text-rose-300' }
+    : null;
 
   const handleIncidentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -261,12 +559,43 @@ export function DriverApp() {
 
   return (
     <div className="mx-auto min-h-[calc(100vh-4.5rem)] max-w-lg px-3 pt-4 pb-24 sm:px-4">
+      {/* CẢNH BÁO HTTPS BẮT BUỘC CHO GEOLOCATION TRÊN ĐIỆN THOẠI */}
+      {isInsecureHttp && (
+        <div className="mb-3 flex items-start gap-2.5 rounded-2xl border border-rose-300 bg-rose-50 p-3.5 text-rose-950 shadow-2xs">
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+          <div className="text-xs leading-relaxed">
+            <p className="font-extrabold text-rose-800">
+              Cảnh báo kết nối không an toàn (HTTP)
+            </p>
+            <p className="mt-0.5">
+              Trình duyệt điện thoại yêu cầu giao thức <strong>HTTPS</strong> để
+              đọc GPS thật ngoài đường. Vui lòng deploy ứng dụng lên{' '}
+              <strong>Vercel</strong> (tự động cấp HTTPS) hoặc mở trên{' '}
+              <code className="font-mono">localhost</code> để kiểm thử.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Header chọn tài xế / xe buýt */}
       <div className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-            Ứng dụng Tài xế • Mobile-First
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <span className="rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-400">
+              {busCode}
+            </span>
+            <span
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-bold',
+                liveTransport === 'firebase'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-sky-200 bg-sky-50 text-sky-700'
+              )}
+            >
+              <Wifi className="h-3 w-3" />
+              {liveTransport === 'firebase' ? 'Firebase RTDB' : 'Demo Realtime'}
+            </span>
+          </div>
           <span
             className={cn(
               'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold',
@@ -285,17 +614,23 @@ export function DriverApp() {
             htmlFor="driver-bus-select"
             className="mb-1 block text-xs font-semibold text-slate-600"
           >
-            Chọn ca làm việc / Xe phụ trách
+            Chọn xe buýt phát tín hiệu
           </label>
           <select
             id="driver-bus-select"
             value={bus.id}
-            onChange={(e) => setSelectedBusId(e.target.value)}
+            onChange={(e) => {
+              if (liveGpsActive) {
+                void stopRealGpsBroadcast(false);
+              }
+              setSelectedBusId(e.target.value);
+              setActiveTripId('');
+            }}
             className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-bold text-slate-900 outline-none focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-200"
           >
             {snapshot.buses.map((b) => (
               <option key={b.id} value={b.id}>
-                {b.plateNumber} — TX. {b.driverName}
+                [{toLiveBusCode(b.id)}] {b.plateNumber} — TX. {b.driverName}
               </option>
             ))}
           </select>
@@ -311,93 +646,142 @@ export function DriverApp() {
         </div>
       </div>
 
-      {/* TAB 1: ĐIỀU KHIỂN CHUYẾN ĐI */}
+      {/* TAB 1: PHÁT GPS & ĐIỀU KHIỂN CHUYẾN ĐI */}
       {activeTab === 'trip' && (
         <div className="space-y-4">
-          {/* Card điều khiển Bắt đầu / Kết thúc chuyến */}
+          {/* Bảng điều khiển Phát GPS Trực Tiếp Ngoài Đường */}
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-900 p-5 text-white shadow-md">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <span
-                  className={cn(
-                    'inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-bold',
-                    tripStatusMeta.bg,
-                    tripStatusMeta.text,
-                    tripStatusMeta.border
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold',
+                      liveGpsActive
+                        ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-300'
+                        : tripStatusMeta.bg +
+                            ' ' +
+                            tripStatusMeta.text +
+                            ' ' +
+                            tripStatusMeta.border
+                    )}
+                  >
+                    <Radio
+                      className={cn(
+                        'h-3 w-3',
+                        (liveGpsActive || isThisBusSimulating) && 'animate-pulse'
+                      )}
+                    />
+                    {liveGpsActive
+                      ? 'ĐANG PHÁT GPS THẬT'
+                      : isThisBusSimulating
+                        ? 'ĐANG GIẢ LẬP GPS'
+                        : tripStatusMeta.label}
+                  </span>
+                  {accuracyBadge && (
+                    <span
+                      className={cn(
+                        'rounded-full px-2 py-0.5 font-mono text-[10.5px] font-bold',
+                        accuracyBadge.cls
+                      )}
+                    >
+                      {accuracyBadge.label}
+                    </span>
                   )}
-                >
-                  {tripStatusMeta.label}
-                </span>
+                </div>
                 <h1 className="mt-2 font-mono text-2xl font-extrabold tracking-tight text-white">
                   {bus.plateNumber}
                 </h1>
-                <p className="text-xs text-slate-300">{bus.name}</p>
+                <p className="text-xs text-slate-400">
+                  Mã phát sóng: <strong className="font-mono text-slate-200">{busCode}</strong>
+                  {activeTripId && (
+                    <>
+                      {' '}• Chuyến:{' '}
+                      <span className="font-mono text-slate-300">
+                        {activeTripId}
+                      </span>
+                    </>
+                  )}
+                </p>
               </div>
               <div className="rounded-xl bg-slate-800 px-3 py-2 text-right">
                 <p className="text-[10px] font-semibold uppercase text-slate-400">
                   Tốc độ
                 </p>
-                <p className="font-mono text-lg font-extrabold text-amber-400">
-                  {bus.speedKmh} <span className="text-xs font-normal">km/h</span>
+                <p className="font-mono text-xl font-extrabold text-amber-400">
+                  {lastLivePayload?.speedKmh ?? bus.speedKmh}
+                  <span className="ml-0.5 text-[11px] font-normal text-slate-400">
+                    km/h
+                  </span>
                 </p>
               </div>
             </div>
 
-            {/* Chỉ số nhanh */}
-            <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-800/80 p-3 text-center">
+            {/* Chỉ số Telemetry trực tiếp */}
+            <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-800/85 p-3 text-center">
               <div>
-                <p className="text-[11px] text-slate-400">Trên xe</p>
-                <p className="text-lg font-extrabold text-emerald-400">
-                  {countBoarded}
+                <p className="text-[10.5px] text-slate-400">Hướng đi</p>
+                <p className="mt-0.5 flex items-center justify-center gap-1 text-xs font-bold text-white">
+                  <Compass className="h-3.5 w-3.5 text-amber-400" />
+                  {formatCompassDirection(lastLivePayload?.heading ?? bus.heading)}{' '}
+                  ({lastLivePayload?.heading ?? bus.heading}°)
                 </p>
               </div>
               <div>
-                <p className="text-[11px] text-slate-400">Chờ đón</p>
-                <p className="text-lg font-extrabold text-amber-400">
-                  {countWaiting}
+                <p className="text-[10.5px] text-slate-400">Điểm vệt GPS</p>
+                <p className="mt-0.5 font-mono text-base font-extrabold text-emerald-400">
+                  {trailPoints.length}
                 </p>
               </div>
               <div>
-                <p className="text-[11px] text-slate-400">Tiến độ</p>
-                <p className="font-mono text-lg font-extrabold text-white">
-                  {Math.round(bus.routeProgress * 100)}%
+                <p className="text-[10.5px] text-slate-400">Trên xe</p>
+                <p className="mt-0.5 font-mono text-base font-extrabold text-amber-400">
+                  {countBoarded}/{routeStudents.length} HS
                 </p>
               </div>
             </div>
 
-            {/* Nút hành động chính (lớn, dễ chạm bằng ngón cái) */}
+            {/* Hiển thị lỗi GPS nếu có */}
+            {gpsError && (
+              <div className="mt-3 rounded-xl border border-rose-500/40 bg-rose-950/70 p-3 text-xs text-rose-200">
+                {gpsError}
+              </div>
+            )}
+
+            {/* Nút hành động chính: Phát GPS thật ngoài đường */}
             <div className="mt-4 grid grid-cols-1 gap-2.5">
-              {bus.tripStatus !== 'in_progress' ? (
+              {!liveGpsActive ? (
                 <button
                   type="button"
-                  onClick={() => void startTrip(bus.id)}
-                  className="flex min-h-13 w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3.5 text-base font-extrabold text-slate-950 shadow-sm transition hover:bg-emerald-400 active:scale-[0.99]"
+                  onClick={() => void startRealGpsBroadcast()}
+                  className="flex min-h-14 w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3.5 text-base font-extrabold text-slate-950 shadow-sm transition hover:bg-emerald-400 active:scale-[0.99]"
                 >
-                  <Play className="h-5 w-5 fill-current" />
-                  <span>
-                    {bus.tripStatus === 'completed'
-                      ? 'Khởi động chuyến mới'
-                      : 'Bắt đầu chuyến xe'}
-                  </span>
+                  <Radio className="h-5 w-5" />
+                  <span>Bắt đầu phát GPS thật ngoài đường</span>
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => setConfirmEndTrip(true)}
-                  className="flex min-h-13 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-3.5 text-base font-extrabold text-white shadow-sm transition hover:bg-rose-500 active:scale-[0.99]"
+                  onClick={() => void stopRealGpsBroadcast(false)}
+                  className="flex min-h-14 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-3.5 text-base font-extrabold text-white shadow-sm transition hover:bg-rose-500 active:scale-[0.99]"
                 >
                   <Square className="h-5 w-5 fill-current" />
-                  <span>Kết thúc chuyến tại trường</span>
+                  <span>Tạm dừng phát GPS thật</span>
                 </button>
               )}
 
-              {/* Điều khiển GPS Mô phỏng & GPS thật */}
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {/* Hàng nút phụ: Giả lập chạy thử + Giữ sáng màn hình */}
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => toggleSimulation(bus.id)}
+                  onClick={() => {
+                    if (liveGpsActive) {
+                      void stopRealGpsBroadcast(false);
+                    }
+                    toggleSimulation(bus.id);
+                  }}
                   className={cn(
-                    'flex min-h-12 items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 text-sm font-bold transition',
+                    'flex min-h-12 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold transition sm:text-sm',
                     isThisBusSimulating
                       ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
                       : 'bg-slate-800 text-amber-300 ring-1 ring-amber-400/40 hover:bg-slate-700'
@@ -406,32 +790,56 @@ export function DriverApp() {
                   {isThisBusSimulating ? (
                     <>
                       <Pause className="h-4 w-4" />
-                      <span>Dừng mô phỏng GPS</span>
+                      <span>Dừng giả lập</span>
                     </>
                   ) : (
                     <>
-                      <Navigation className="h-4 w-4" />
-                      <span>Mô phỏng xe chạy</span>
+                      <Play className="h-4 w-4" />
+                      <span>Giả lập chạy thử</span>
                     </>
                   )}
                 </button>
 
                 <button
                   type="button"
-                  onClick={handleUseRealGps}
-                  disabled={locatingGps}
-                  className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-slate-800 px-3.5 py-2.5 text-sm font-semibold text-slate-200 transition hover:bg-slate-700 disabled:opacity-60"
+                  onClick={() => {
+                    if (wakeLockEnabled) {
+                      void releaseWakeLock();
+                    } else {
+                      void acquireWakeLock().then((ok) => {
+                        if (!ok) {
+                          pushToast({
+                            type: 'info',
+                            title: 'Trình duyệt chưa hỗ trợ Wake Lock',
+                            description:
+                              'Hãy chỉnh thời gian tự tắt màn hình lâu hơn khi test ngoài đường.',
+                          });
+                        }
+                      });
+                    }
+                  }}
+                  className={cn(
+                    'flex min-h-12 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold transition sm:text-sm',
+                    wakeLockEnabled
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                  )}
                 >
-                  <Crosshair className="h-4 w-4 text-sky-400" />
+                  <Sun className="h-4 w-4" />
                   <span>
-                    {locatingGps ? 'Đang định vị...' : 'Lấy GPS thiết bị'}
+                    {wakeLockEnabled
+                      ? 'Sáng màn hình: BẬT'
+                      : wakeLockSupported
+                        ? 'Giữ sáng màn hình'
+                        : 'Không hỗ trợ'}
                   </span>
                 </button>
               </div>
 
+              {/* Thanh chọn tốc độ khi đang giả lập */}
               {isThisBusSimulating && (
                 <div className="flex items-center justify-between rounded-xl bg-slate-800/90 px-3.5 py-2 text-xs">
-                  <span className="text-slate-300">Tốc độ mô phỏng GPS:</span>
+                  <span className="text-slate-300">Tốc độ giả lập GPS:</span>
                   <div className="flex gap-1">
                     {([1, 2, 5] as SimulationSpeed[]).map((spd) => (
                       <button
@@ -451,6 +859,77 @@ export function DriverApp() {
                   </div>
                 </div>
               )}
+
+              {/* Kết thúc chuyến tại trường */}
+              {bus.tripStatus === 'in_progress' && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmEndTrip(true)}
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/60 px-4 py-2.5 text-xs font-bold text-slate-200 transition hover:bg-slate-800"
+                >
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                  <span>Kết thúc chuyến & xác nhận học sinh xuống trường</span>
+                </button>
+              )}
+            </div>
+
+            {/* Bộ lọc nhiễu GPS (hiển thị khi đã nhận tín hiệu thật) */}
+            {(liveGpsActive || filterStats.totalReceived > 0) && (
+              <div className="mt-4 rounded-xl border border-slate-700/80 bg-slate-950/60 p-3 text-[11.5px]">
+                <div className="flex items-center justify-between text-slate-300">
+                  <span className="flex items-center gap-1.5 font-bold text-emerald-400">
+                    <Filter className="h-3.5 w-3.5" />
+                    Bộ lọc nhiễu GPS đang hoạt động
+                  </span>
+                  <span className="font-mono text-slate-400">
+                    Nhận: {filterStats.totalReceived} • Phát:{' '}
+                    <strong className="text-white">
+                      {filterStats.acceptedCount}
+                    </strong>{' '}
+                    • Lọc: <strong className="text-amber-400">{rejectedTotal}</strong>
+                  </span>
+                </div>
+                {filterStats.lastRejectReason && (
+                  <p className="mt-1 text-[11px] text-amber-300/90">
+                    Gần nhất: {filterStats.lastRejectReason}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Thẻ chia sẻ nhanh link /track cho thiết bị thứ 2 */}
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-extrabold text-amber-950">
+                  Theo dõi xe này trên thiết bị thứ 2
+                </p>
+                <p className="mt-0.5 font-mono text-xs text-amber-800">
+                  /track?bus={busCode}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyTrackUrl()}
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 transition hover:bg-amber-100"
+                >
+                  {copiedTrackLink ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{copiedTrackLink ? 'Đã copy' : 'Copy link'}</span>
+                </button>
+                <Link
+                  href={`/track?bus=${encodeURIComponent(busCode)}`}
+                  className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white transition hover:bg-slate-800"
+                >
+                  <span>Mở /track</span>
+                  <ExternalLink className="h-3.5 w-3.5 text-amber-400" />
+                </Link>
+              </div>
             </div>
           </div>
 
@@ -553,7 +1032,6 @@ export function DriverApp() {
       {/* TAB 2: ĐIỂM DANH HỌC SINH LÊN / XUỐNG XE */}
       {activeTab === 'attendance' && (
         <div className="space-y-4">
-          {/* Bộ đếm nhanh */}
           <div className="grid grid-cols-4 gap-2">
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-center">
               <p className="text-lg font-extrabold text-amber-800">
@@ -587,7 +1065,6 @@ export function DriverApp() {
             </div>
           </div>
 
-          {/* Tìm kiếm & Lọc trạng thái */}
           <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -627,7 +1104,6 @@ export function DriverApp() {
             </div>
           </div>
 
-          {/* Danh sách thẻ học sinh dễ chạm 1 tay */}
           <div className="space-y-3">
             {filteredStudents.map((stu) => {
               const stop = routeStops.find((s) => s.id === stu.stopId);
@@ -683,7 +1159,6 @@ export function DriverApp() {
                     </span>
                   </div>
 
-                  {/* 3 nút điểm danh chạm nhanh >= 44px */}
                   <div className="mt-3.5 grid grid-cols-3 gap-2 border-t border-slate-100 pt-3">
                     <button
                       type="button"
@@ -776,32 +1251,52 @@ export function DriverApp() {
         </div>
       )}
 
-      {/* TAB 3: BẢN ĐỒ DẪN ĐƯỜNG */}
+      {/* TAB 3: BẢN ĐỒ DẪN ĐƯỜNG + VỆT GPS */}
       {activeTab === 'map' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3">
             <div className="flex items-center gap-2 text-xs">
               <Gauge className="h-4 w-4 text-amber-600" />
               <span>
-                Tốc độ: <strong className="font-mono">{bus.speedKmh} km/h</strong>
+                <strong className="font-mono">
+                  {lastLivePayload?.speedKmh ?? bus.speedKmh} km/h
+                </strong>
               </span>
               <span className="text-slate-300">|</span>
-              <span className="truncate font-semibold text-slate-800">
-                Đích kế: {currentStop?.name ?? '--'}
+              <span className="font-mono text-slate-600">
+                {bus.currentLat.toFixed(4)}, {bus.currentLng.toFixed(4)}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => toggleSimulation(bus.id)}
-              className={cn(
-                'rounded-xl px-3 py-1.5 text-xs font-bold transition',
-                isThisBusSimulating
-                  ? 'bg-rose-600 text-white'
-                  : 'bg-amber-500 text-slate-950'
-              )}
-            >
-              {isThisBusSimulating ? 'Dừng GPS' : 'Mô phỏng GPS'}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  liveGpsActive
+                    ? void stopRealGpsBroadcast(false)
+                    : void startRealGpsBroadcast()
+                }
+                className={cn(
+                  'rounded-xl px-3 py-1.5 text-xs font-bold transition',
+                  liveGpsActive
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-emerald-600 text-white'
+                )}
+              >
+                {liveGpsActive ? 'Dừng GPS thật' : 'Phát GPS thật'}
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleSimulation(bus.id)}
+                className={cn(
+                  'rounded-xl px-3 py-1.5 text-xs font-bold transition',
+                  isThisBusSimulating
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'border border-slate-200 bg-slate-50 text-slate-700'
+                )}
+              >
+                {isThisBusSimulating ? 'Dừng giả lập' : 'Giả lập'}
+              </button>
+            </div>
           </div>
 
           <BusMap
@@ -810,6 +1305,16 @@ export function DriverApp() {
             stops={routeStops}
             students={routeStudents}
             incidents={busIncidents}
+            trailPoints={trailPoints}
+            accuracyCircle={
+              lastLivePayload
+                ? {
+                    lat: lastLivePayload.lat,
+                    lng: lastLivePayload.lng,
+                    radiusMeters: lastLivePayload.accuracy,
+                  }
+                : null
+            }
             selectedBusId={bus.id}
             followSelectedBus
             heightClassName="h-[460px]"
@@ -833,12 +1338,12 @@ export function DriverApp() {
                   Báo cáo sự cố khẩn cấp
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Thông báo sẽ gửi ngay đến Quản trị viên & Phụ huynh tuyến {route?.code}.
+                  Thông báo sẽ gửi ngay đến Quản trị viên & Phụ huynh tuyến{' '}
+                  {route?.code}.
                 </p>
               </div>
             </div>
 
-            {/* Loại sự cố chạm nhanh */}
             <div>
               <label className="mb-2 block text-xs font-bold text-slate-700">
                 Loại sự cố
@@ -867,7 +1372,6 @@ export function DriverApp() {
               </div>
             </div>
 
-            {/* Mức độ nghiêm trọng */}
             <div>
               <label className="mb-2 block text-xs font-bold text-slate-700">
                 Mức độ khẩn cấp
@@ -972,7 +1476,6 @@ export function DriverApp() {
             </button>
           </form>
 
-          {/* Lịch sử cảnh báo của xe này */}
           {busIncidents.length > 0 && (
             <div className="rounded-2xl border border-slate-200 bg-white p-4">
               <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -1021,7 +1524,7 @@ export function DriverApp() {
       >
         <div className="mx-auto grid max-w-lg grid-cols-4 gap-1 px-2 py-1.5">
           {[
-            { id: 'trip', label: 'Chuyến đi', icon: BusIcon },
+            { id: 'trip', label: 'Chuyến đi', icon: Navigation },
             {
               id: 'attendance',
               label: 'Điểm danh',
@@ -1061,9 +1564,12 @@ export function DriverApp() {
       <ConfirmDialog
         open={confirmEndTrip}
         onClose={() => setConfirmEndTrip(false)}
-        onConfirm={() => void endTrip(bus.id)}
+        onConfirm={() => {
+          void stopRealGpsBroadcast(true);
+          void endTrip(bus.id);
+        }}
         title="Kết thúc chuyến xe tại trường?"
-        description={`Tất cả ${countBoarded} học sinh đang ở trạng thái "Đã lên xe" trên xe ${bus.plateNumber} sẽ được tự động xác nhận "Đã xuống xe an toàn" tại trường.`}
+        description={`Hệ thống sẽ dừng phát GPS và tự động xác nhận ${countBoarded} học sinh trên xe ${bus.plateNumber} đã xuống xe an toàn.`}
         confirmLabel="Xác nhận kết thúc chuyến"
         variant="primary"
       />

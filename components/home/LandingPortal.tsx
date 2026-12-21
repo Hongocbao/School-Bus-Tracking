@@ -157,11 +157,19 @@ export function LandingPortal() {
             </button>
 
             <Link
-              href="/admin"
+              href="/track?bus=BUS-01"
               className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-slate-800"
             >
-              <span>Vào bảng điều khiển Admin</span>
-              <ArrowRight className="h-4 w-4 text-amber-400" />
+              <Radio className="h-4 w-4 text-emerald-400" />
+              <span>Xem bản đồ Live (/track)</span>
+            </Link>
+
+            <Link
+              href="/driver"
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-800 transition hover:bg-slate-50"
+            >
+              <span>Phát GPS (/driver)</span>
+              <ArrowRight className="h-4 w-4 text-amber-600" />
             </Link>
           </div>
         </div>

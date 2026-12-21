@@ -8,7 +8,15 @@ import {
   Maximize2,
   Navigation,
 } from 'lucide-react';
-import { Bus, BusRoute, GeoPoint, IncidentAlert, Stop, Student } from '@/types';
+import {
+  Bus,
+  BusRoute,
+  GeoPoint,
+  GpsTrailPoint,
+  IncidentAlert,
+  Stop,
+  Student,
+} from '@/types';
 import { BUS_STATUS_META, cn, formatTime } from '@/lib/utils';
 
 export interface BusMapProps {
@@ -21,8 +29,17 @@ export interface BusMapProps {
   highlightedStopId?: string | null;
   followSelectedBus?: boolean;
   onSelectBus?: (busId: string) => void;
-  /** Chế độ chọn tọa độ khi Admin thêm/sửa trạm */
+  /** Vệt đường đi thực tế (từ buses/{busId}/history/{tripId}) */
+  trailPoints?: GpsTrailPoint[];
+  /** Vòng tròn độ chính xác GPS (mét) */
+  accuracyCircle?: { lat: number; lng: number; radiusMeters: number } | null;
+  /** Trạm đích tùy chọn trên trang /track để tính khoảng cách & ETA */
+  customTarget?: { lat: number; lng: number; name: string } | null;
+  /** Đánh dấu mất tín hiệu GPS */
+  isSignalLost?: boolean;
+  /** Chế độ chọn tọa độ khi Admin thêm/sửa trạm hoặc đặt trạm đích */
   pickMode?: boolean;
+  pickHintText?: string;
   pickedPoint?: GeoPoint | null;
   onPickCoordinate?: (point: GeoPoint) => void;
   heightClassName?: string;
@@ -52,9 +69,14 @@ function escapeHtml(text: string): string {
     .replaceAll('"', '&quot;');
 }
 
-function createBusDivIcon(bus: Bus, selected: boolean, routeColor: string) {
-  const isRunning = bus.status === 'running';
-  const isDelayed = bus.status === 'delayed';
+function createBusDivIcon(
+  bus: Bus,
+  selected: boolean,
+  routeColor: string,
+  isSignalLost: boolean
+) {
+  const isRunning = bus.status === 'running' && !isSignalLost;
+  const isDelayed = bus.status === 'delayed' || isSignalLost;
   const bg = isDelayed
     ? '#DC2626'
     : isRunning
@@ -67,13 +89,17 @@ function createBusDivIcon(bus: Bus, selected: boolean, routeColor: string) {
     ? `<span class="bus-pulse-ring" style="position:absolute;inset:-6px;border-radius:9999px;background:${bg};opacity:0.35;"></span>`
     : '';
 
-  const ringBorder = selected
-    ? '3px solid #F59E0B'
-    : '2.5px solid #FFFFFF';
+  const ringBorder = isSignalLost
+    ? '3px solid #FCA5A5'
+    : selected
+      ? '3px solid #F59E0B'
+      : '2.5px solid #FFFFFF';
+
+  const labelSuffix = isSignalLost ? ' • MẤT GPS' : '';
 
   const html = `
     <div style="position:relative;display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
-      <div style="position:relative;width:40px;height:40px;display:flex;align-items:center;justify-content:center;">
+      <div style="position:relative;width:42px;height:42px;display:flex;align-items:center;justify-content:center;">
         ${pulseHtml}
         <div style="position:relative;width:38px;height:38px;border-radius:9999px;background:${bg};border:${ringBorder};box-shadow:0 6px 16px rgba(15,23,42,0.32);display:flex;align-items:center;justify-content:center;color:#fff;">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -83,8 +109,10 @@ function createBusDivIcon(bus: Bus, selected: boolean, routeColor: string) {
           </svg>
         </div>
       </div>
-      <div style="margin-top:3px;padding:2px 7px;border-radius:9999px;background:#0F172A;color:#F8FAFC;font-size:10.5px;font-weight:700;white-space:nowrap;box-shadow:0 3px 8px rgba(15,23,42,0.28);border:1px solid rgba(255,255,255,0.22);font-family:var(--font-mono),monospace;">
-        ${escapeHtml(bus.plateNumber)}
+      <div style="margin-top:3px;padding:2px 8px;border-radius:9999px;background:${
+        isSignalLost ? '#991B1B' : '#0F172A'
+      };color:#F8FAFC;font-size:10.5px;font-weight:700;white-space:nowrap;box-shadow:0 3px 8px rgba(15,23,42,0.28);border:1px solid rgba(255,255,255,0.22);font-family:var(--font-mono),monospace;">
+        ${escapeHtml(bus.plateNumber)}${labelSuffix}
       </div>
     </div>
   `;
@@ -123,7 +151,7 @@ function createStopDivIcon(
 
   const size = highlighted ? 30 : 24;
   const bg = highlighted ? '#F59E0B' : '#FFFFFF';
-  const textCol = highlighted ? '#0F172A' : '#0F172A';
+  const textCol = '#0F172A';
   const borderCol = highlighted ? '#0F172A' : color;
   const pulse = highlighted
     ? `<span class="bus-pulse-ring" style="position:absolute;inset:-6px;border-radius:9999px;background:#F59E0B;opacity:0.45;"></span>`
@@ -170,6 +198,41 @@ function createPickedPointIcon() {
   });
 }
 
+function createTargetFlagIcon(name: string) {
+  return L.divIcon({
+    className: 'custom-target-marker',
+    html: `
+      <div style="transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;">
+        <div style="position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
+          <span class="bus-pulse-ring" style="position:absolute;inset:-5px;border-radius:9999px;background:#E11D48;opacity:0.35;"></span>
+          <div style="position:relative;width:32px;height:32px;border-radius:9999px;background:#E11D48;border:2.5px solid #FFFFFF;color:#FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 5px 14px rgba(225,29,72,0.4);">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/>
+            </svg>
+          </div>
+        </div>
+        <div style="margin-top:3px;padding:2px 7px;border-radius:999px;background:#881337;color:#FFF1F2;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(15,23,42,0.25);">
+          Đích: ${escapeHtml(name)}
+        </div>
+      </div>
+    `,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+    popupAnchor: [0, -18],
+  });
+}
+
+function createTrailStartIcon() {
+  return L.divIcon({
+    className: 'custom-trail-start',
+    html: `
+      <div style="transform:translate(-50%,-50%);width:14px;height:14px;border-radius:9999px;background:#10B981;border:2.5px solid #FFFFFF;box-shadow:0 2px 6px rgba(16,185,129,0.5);"></div>
+    `,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+  });
+}
+
 export default function BusMapInner({
   buses,
   routes,
@@ -180,7 +243,12 @@ export default function BusMapInner({
   highlightedStopId = null,
   followSelectedBus = false,
   onSelectBus,
+  trailPoints = [],
+  accuracyCircle = null,
+  customTarget = null,
+  isSignalLost = false,
   pickMode = false,
+  pickHintText = 'Nhấp trực tiếp lên bản đồ để lấy tọa độ trạm dừng',
   pickedPoint = null,
   onPickCoordinate,
   heightClassName = 'h-[480px]',
@@ -190,8 +258,11 @@ export default function BusMapInner({
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const routeLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const trailLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const stopLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const incidentLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const accuracyLayerRef = useRef<L.Circle | null>(null);
+  const targetMarkerRef = useRef<L.Marker | null>(null);
   const pickMarkerRef = useRef<L.Marker | null>(null);
   const busMarkersRef = useRef<Map<string, L.Marker>>(new Map());
   const hasAutoFittedRef = useRef(false);
@@ -222,11 +293,11 @@ export default function BusMapInner({
 
     tileLayerRef.current = tile;
     routeLayerGroupRef.current = L.layerGroup().addTo(map);
+    trailLayerGroupRef.current = L.layerGroup().addTo(map);
     stopLayerGroupRef.current = L.layerGroup().addTo(map);
     incidentLayerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
-    // Xử lý ResizeObserver để bản đồ không bị lỗi ô xám khi đổi tab/sidebar
     const observer = new ResizeObserver(() => {
       map.invalidateSize();
     });
@@ -237,6 +308,9 @@ export default function BusMapInner({
       map.remove();
       mapRef.current = null;
       busMarkersRef.current.clear();
+      accuracyLayerRef.current = null;
+      targetMarkerRef.current = null;
+      pickMarkerRef.current = null;
       hasAutoFittedRef.current = false;
     };
   }, []);
@@ -290,12 +364,16 @@ export default function BusMapInner({
       pickMarkerRef.current = L.marker([pickedPoint.lat, pickedPoint.lng], {
         icon: createPickedPointIcon(),
       })
-        .bindTooltip('Vị trí trạm mới', { permanent: true, direction: 'top', offset: [0, -14] })
+        .bindTooltip('Vị trí đã chọn', {
+          permanent: true,
+          direction: 'top',
+          offset: [0, -14],
+        })
         .addTo(map);
     }
   }, [pickMode, pickedPoint]);
 
-  // 5. Vẽ tuyến đường (Polylines) và Trạm dừng (Stops)
+  // 5. Vẽ tuyến đường mẫu (Polylines) và Trạm dừng (Stops)
   useEffect(() => {
     const routeGroup = routeLayerGroupRef.current;
     const stopGroup = stopLayerGroupRef.current;
@@ -318,17 +396,16 @@ export default function BusMapInner({
               .map((s) => [s.lat, s.lng]);
 
       if (pts.length >= 2) {
-        // Viền ngoài mờ giúp đường dễ nhìn trên nền đường phố OSM
         L.polyline(pts, {
           color: '#FFFFFF',
           weight: 8,
-          opacity: 0.75,
+          opacity: 0.72,
         }).addTo(routeGroup);
 
         L.polyline(pts, {
           color: route.color,
           weight: 4.5,
-          opacity: 0.9,
+          opacity: trailPoints.length > 1 ? 0.45 : 0.9,
           lineJoin: 'round',
         })
           .bindTooltip(`${route.code}: ${route.name}`, { sticky: true })
@@ -361,7 +438,7 @@ export default function BusMapInner({
           <div style="font-size:14px;font-weight:700;color:#0F172A;">${escapeHtml(stop.name)}</div>
           <div style="font-size:12px;color:#475569;margin-top:2px;">${escapeHtml(stop.address)}</div>
           ${
-            !stop.isSchool
+            !stop.isSchool && students.length > 0
               ? `<div style="margin-top:8px;padding-top:6px;border-top:1px solid #F1F5F9;font-size:11.5px;color:#334155;">
                   Học sinh đăng ký tại trạm: <strong>${stopStudents.length} em</strong>
                 </div>`
@@ -374,20 +451,114 @@ export default function BusMapInner({
       marker.addTo(stopGroup);
     });
 
-    // Tự động căn khung nhìn lần đầu tiên
     if (!hasAutoFittedRef.current) {
       const allCoords: [number, number][] = [
         ...stops.map((s): [number, number] => [s.lat, s.lng]),
         ...buses.map((b): [number, number] => [b.currentLat, b.currentLng]),
+        ...trailPoints.map((p): [number, number] => [p.lat, p.lng]),
       ];
       if (allCoords.length >= 2) {
-        map.fitBounds(L.latLngBounds(allCoords), { padding: [44, 44], maxZoom: 15 });
+        map.fitBounds(L.latLngBounds(allCoords), {
+          padding: [44, 44],
+          maxZoom: 15,
+        });
+        hasAutoFittedRef.current = true;
+      } else if (allCoords.length === 1) {
+        map.setView(allCoords[0], 15);
         hasAutoFittedRef.current = true;
       }
     }
-  }, [routes, stops, students, highlightedStopId, buses]);
+  }, [routes, stops, students, highlightedStopId, buses, trailPoints]);
 
-  // 6. Vẽ sự cố đang mở trên bản đồ
+  // 6. Vẽ vệt đường đi thực tế (Live GPS Trail Polyline)
+  useEffect(() => {
+    const trailGroup = trailLayerGroupRef.current;
+    if (!trailGroup) return;
+    trailGroup.clearLayers();
+
+    if (trailPoints.length === 0) return;
+
+    const coords: [number, number][] = trailPoints.map((p) => [p.lat, p.lng]);
+
+    if (coords.length >= 2) {
+      // Viền trắng làm nổi bật vệt GPS trên đường phố OSM
+      L.polyline(coords, {
+        color: '#FFFFFF',
+        weight: 8,
+        opacity: 0.9,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(trailGroup);
+
+      L.polyline(coords, {
+        color: '#F59E0B',
+        weight: 5,
+        opacity: 0.95,
+        lineCap: 'round',
+        lineJoin: 'round',
+      })
+        .bindTooltip(`Vệt GPS thực tế (${trailPoints.length} điểm)`, {
+          sticky: true,
+        })
+        .addTo(trailGroup);
+    }
+
+    // Chấm xanh điểm xuất phát vệt đi
+    const first = trailPoints[0];
+    L.marker([first.lat, first.lng], {
+      icon: createTrailStartIcon(),
+      zIndexOffset: 250,
+    })
+      .bindTooltip('Điểm bắt đầu vệt GPS', { direction: 'top', offset: [0, -8] })
+      .addTo(trailGroup);
+  }, [trailPoints]);
+
+  // 7. Vẽ vòng tròn độ chính xác GPS (Accuracy Circle)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (accuracyLayerRef.current) {
+      map.removeLayer(accuracyLayerRef.current);
+      accuracyLayerRef.current = null;
+    }
+
+    if (accuracyCircle && accuracyCircle.radiusMeters > 0) {
+      accuracyLayerRef.current = L.circle(
+        [accuracyCircle.lat, accuracyCircle.lng],
+        {
+          radius: Math.min(200, Math.max(5, accuracyCircle.radiusMeters)),
+          color: '#2563EB',
+          weight: 1.5,
+          fillColor: '#3B82F6',
+          fillOpacity: 0.14,
+        }
+      ).addTo(map);
+    }
+  }, [accuracyCircle]);
+
+  // 8. Vẽ trạm đích tùy chọn (Custom Target Stop trên /track)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (targetMarkerRef.current) {
+      map.removeLayer(targetMarkerRef.current);
+      targetMarkerRef.current = null;
+    }
+
+    if (customTarget) {
+      targetMarkerRef.current = L.marker(
+        [customTarget.lat, customTarget.lng],
+        {
+          icon: createTargetFlagIcon(customTarget.name),
+          zIndexOffset: 600,
+        }
+      ).addTo(map);
+    }
+  }, [customTarget]);
+
+  // 9. Vẽ sự cố đang mở trên bản đồ
   useEffect(() => {
     const incGroup = incidentLayerGroupRef.current;
     if (!incGroup) return;
@@ -420,13 +591,12 @@ export default function BusMapInner({
       });
   }, [incidents]);
 
-  // 7. Cập nhật mượt marker xe buýt theo thời gian thực (không unmount)
+  // 10. Cập nhật mượt marker xe buýt theo thời gian thực (không unmount)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     const currentIds = new Set(buses.map((b) => b.id));
-    // Xóa marker của xe không còn trong danh sách
     busMarkersRef.current.forEach((marker, id) => {
       if (!currentIds.has(id)) {
         map.removeLayer(marker);
@@ -449,9 +619,11 @@ export default function BusMapInner({
             <span style="font-family:var(--font-mono),monospace;font-size:13px;font-weight:800;color:#0F172A;">${escapeHtml(
               bus.plateNumber
             )}</span>
-            <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#F1F5F9;color:#0F172A;">${escapeHtml(
-              statusMeta.label
-            )}</span>
+            <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:${
+              isSignalLost ? '#FEE2E2' : '#F1F5F9'
+            };color:${isSignalLost ? '#B91C1C' : '#0F172A'};">${escapeHtml(
+        isSignalLost ? 'Mất tín hiệu GPS' : statusMeta.label
+      )}</span>
           </div>
           <div style="font-size:12.5px;font-weight:600;color:#334155;">${escapeHtml(
             bus.name
@@ -474,12 +646,14 @@ export default function BusMapInner({
       const existing = busMarkersRef.current.get(bus.id);
       if (existing) {
         existing.setLatLng([bus.currentLat, bus.currentLng]);
-        existing.setIcon(createBusDivIcon(bus, isSelected, routeColor));
+        existing.setIcon(
+          createBusDivIcon(bus, isSelected, routeColor, isSignalLost)
+        );
         existing.setZIndexOffset(isSelected ? 900 : 700);
         existing.setPopupContent(popupHtml);
       } else {
         const marker = L.marker([bus.currentLat, bus.currentLng], {
-          icon: createBusDivIcon(bus, isSelected, routeColor),
+          icon: createBusDivIcon(bus, isSelected, routeColor, isSignalLost),
           zIndexOffset: isSelected ? 900 : 700,
         })
           .bindPopup(popupHtml)
@@ -491,7 +665,6 @@ export default function BusMapInner({
       }
     });
 
-    // Chế độ bám theo xe đang chọn
     if (followMode && selectedBusId) {
       const target = buses.find((b) => b.id === selectedBusId);
       if (target) {
@@ -501,7 +674,15 @@ export default function BusMapInner({
         });
       }
     }
-  }, [buses, routes, students, selectedBusId, followMode, onSelectBus]);
+  }, [
+    buses,
+    routes,
+    students,
+    selectedBusId,
+    followMode,
+    onSelectBus,
+    isSignalLost,
+  ]);
 
   const handleFitAll = () => {
     const map = mapRef.current;
@@ -509,9 +690,11 @@ export default function BusMapInner({
     const coords: [number, number][] = [
       ...stops.map((s): [number, number] => [s.lat, s.lng]),
       ...buses.map((b): [number, number] => [b.currentLat, b.currentLng]),
+      ...trailPoints.map((p): [number, number] => [p.lat, p.lng]),
+      ...(customTarget ? [[customTarget.lat, customTarget.lng] as [number, number]] : []),
     ];
     if (coords.length >= 2) {
-      map.fitBounds(L.latLngBounds(coords), { padding: [44, 44], maxZoom: 15 });
+      map.fitBounds(L.latLngBounds(coords), { padding: [44, 44], maxZoom: 16 });
     } else if (coords.length === 1) {
       map.setView(coords[0], 15);
     }
@@ -523,7 +706,7 @@ export default function BusMapInner({
     if (!map || !selectedBusId) return;
     const bus = buses.find((b) => b.id === selectedBusId);
     if (!bus) return;
-    map.setView([bus.currentLat, bus.currentLng], 15, { animate: true });
+    map.setView([bus.currentLat, bus.currentLng], 16, { animate: true });
     setFollowMode(true);
   };
 
@@ -587,7 +770,7 @@ export default function BusMapInner({
       {pickMode && (
         <div className="absolute bottom-3 left-3 z-[400] flex items-center gap-2 rounded-xl border border-violet-300 bg-violet-950/90 px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
           <Crosshair className="h-4 w-4 text-violet-300" />
-          <span>Nhấp trực tiếp lên bản đồ để lấy tọa độ trạm dừng</span>
+          <span>{pickHintText}</span>
         </div>
       )}
     </div>

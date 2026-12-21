@@ -10,20 +10,23 @@ import {
   Home,
   Pause,
   Play,
+  Radio,
   RotateCcw,
   ShieldCheck,
   Smartphone,
   Users,
 } from 'lucide-react';
 import { useTracking } from '@/hooks/useTracking';
+import { isFirebaseConfigured } from '@/lib/firebase';
 import { cn } from '@/lib/utils';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Tổng quan', icon: Home },
-  { href: '/admin', label: 'Quản trị (Admin)', icon: ShieldCheck },
-  { href: '/driver', label: 'Tài xế (Mobile)', icon: Smartphone },
-  { href: '/parent', label: 'Phụ huynh', icon: Users },
+  { href: '/track?bus=BUS-01', matchPath: '/track', label: 'Theo dõi GPS', icon: Radio },
+  { href: '/driver', matchPath: '/driver', label: 'Tài xế (Mobile)', icon: Smartphone },
+  { href: '/parent', matchPath: '/parent', label: 'Phụ huynh', icon: Users },
+  { href: '/admin', matchPath: '/admin', label: 'Quản trị', icon: ShieldCheck },
 ];
 
 export function TopNav() {
@@ -72,10 +75,9 @@ export function TopNav() {
           >
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
+              const match = item.matchPath ?? item.href;
               const active =
-                item.href === '/'
-                  ? pathname === '/'
-                  : pathname.startsWith(item.href);
+                match === '/' ? pathname === '/' : pathname.startsWith(match);
               return (
                 <Link
                   key={item.href}
@@ -89,7 +91,7 @@ export function TopNav() {
                 >
                   <Icon className="h-4 w-4" />
                   <span>{item.label}</span>
-                  {item.href === '/admin' && openIncidents > 0 && (
+                  {match === '/admin' && openIncidents > 0 && (
                     <span className="ml-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1.5 text-[11px] font-bold text-white">
                       {openIncidents}
                     </span>
@@ -104,20 +106,26 @@ export function TopNav() {
             {/* Realtime Backend Badge */}
             <div
               title={
-                backendMode === 'supabase'
-                  ? 'Đang kết nối Supabase PostgreSQL & Realtime'
-                  : 'Đang chạy chế độ Demo Realtime (tự động đồng bộ nhiều tab)'
+                isFirebaseConfigured
+                  ? 'Đang kết nối Firebase Realtime Database (Live GPS 2 thiết bị)'
+                  : backendMode === 'supabase'
+                    ? 'Đang kết nối Supabase PostgreSQL & Realtime'
+                    : 'Đang chạy chế độ Demo Realtime (tự động đồng bộ nhiều tab)'
               }
               className={cn(
                 'hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold md:flex',
-                backendMode === 'supabase'
+                isFirebaseConfigured || backendMode === 'supabase'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                   : 'border-sky-200 bg-sky-50 text-sky-700'
               )}
             >
               <Database className="h-3.5 w-3.5" />
               <span>
-                {backendMode === 'supabase' ? 'Supabase Live' : 'Demo Realtime'}
+                {isFirebaseConfigured
+                  ? 'Firebase RTDB'
+                  : backendMode === 'supabase'
+                    ? 'Supabase Live'
+                    : 'Demo Realtime'}
               </span>
             </div>
 
@@ -175,10 +183,9 @@ export function TopNav() {
         <div className="flex items-center gap-1 overflow-x-auto border-t border-slate-100 bg-slate-50/80 px-3 py-1.5 lg:hidden">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
+            const match = item.matchPath ?? item.href;
             const active =
-              item.href === '/'
-                ? pathname === '/'
-                : pathname.startsWith(item.href);
+              match === '/' ? pathname === '/' : pathname.startsWith(match);
             return (
               <Link
                 key={item.href}

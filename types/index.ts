@@ -24,6 +24,41 @@ export interface GeoPoint {
   lng: number;
 }
 
+/** Schema chuẩn phát tọa độ GPS trực tiếp theo Skill live-gps-bus-tracking */
+export type LiveGpsStatus = 'running' | 'stopped' | 'completed' | 'offline';
+
+export interface LiveGpsPayload {
+  busId: string;
+  tripId: string;
+  lat: number;
+  lng: number;
+  speedKmh: number;
+  heading: number;
+  accuracy: number;
+  status: LiveGpsStatus;
+  updatedAt: number; // Unix timestamp ms
+}
+
+export interface GpsTrailPoint {
+  lat: number;
+  lng: number;
+  speedKmh: number;
+  heading: number;
+  accuracy: number;
+  updatedAt: number;
+}
+
+export interface GpsFilterStats {
+  totalReceived: number;
+  acceptedCount: number;
+  rejectedAccuracy: number;
+  rejectedJitter: number;
+  rejectedSpike: number;
+  lastRejectReason: string | null;
+}
+
+export type LiveTransportMode = 'firebase' | 'demo_local';
+
 export interface BusRoute {
   id: string;
   code: string;

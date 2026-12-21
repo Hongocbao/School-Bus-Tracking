@@ -33,22 +33,28 @@ export default function manifest(): MetadataRoute.Manifest {
     ],
     shortcuts: [
       {
-        name: 'Quản trị viên (Admin)',
-        short_name: 'Admin',
-        url: '/admin',
-        description: 'Giám sát tất cả xe buýt và quản lý tuyến đường',
+        name: 'Theo dõi GPS Trực Tiếp',
+        short_name: 'Live GPS',
+        url: '/track?bus=BUS-01',
+        description: 'Xem vị trí xe, vệt đường đi và ETA theo thời gian thực',
       },
       {
         name: 'Tài xế (Mobile)',
         short_name: 'Tài xế',
         url: '/driver',
-        description: 'Bắt đầu chuyến xe, điểm danh và báo sự cố',
+        description: 'Phát GPS ngoài đường, điểm danh và báo sự cố',
       },
       {
         name: 'Phụ huynh',
         short_name: 'Phụ huynh',
         url: '/parent',
         description: 'Theo dõi vị trí xe và trạng thái điểm danh của con',
+      },
+      {
+        name: 'Quản trị viên (Admin)',
+        short_name: 'Admin',
+        url: '/admin',
+        description: 'Giám sát tất cả xe buýt và quản lý tuyến đường',
       },
     ],
   };

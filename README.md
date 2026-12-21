@@ -8,14 +8,15 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-v4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![Leaflet](https://img.shields.io/badge/Leaflet-OpenStreetMap-199900?style=for-the-badge&logo=leaflet&logoColor=white)](https://leafletjs.com/)
+[![Firebase](https://img.shields.io/badge/Firebase-Realtime%20Database-FFCA28?style=for-the-badge&logo=firebase&logoColor=0F172A)](https://firebase.google.com/)
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%26%20Realtime-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)](https://supabase.com/)
 [![PWA](https://img.shields.io/badge/PWA-Installable%20%26%20Offline-F59E0B?style=for-the-badge&logo=pwa&logoColor=0F172A)](#hỗ-trợ-pwa-progressive-web-app)
 
 [Tổng quan](#-giới-thiệu-đề-tài) •
 [Tính năng MVP](#-tính-năng-theo-vai-trò) •
-[Kiến trúc hệ thống](#-kiến-trúc-hệ-thống) •
-[Cài đặt & Chạy thử](#-hướng-dẫn-cài-đặt--chạy-thử) •
-[Kết nối Supabase](#-kết-nối-supabase-realtime) •
+[Live GPS 2 thiết bị](#-kết-nối-firebase-realtime-database--test-ngoài-đường-2-thiết-bị) •
+[Kiến trúc](#-kiến-trúc-hệ-thống) •
+[Cài đặt](#-hướng-dẫn-cài-đặt--chạy-thử) •
 [Kịch bản Demo](#-kịch-bản-demo-nhanh-trong-2-phút)
 
 </div>
@@ -43,12 +44,16 @@
 - **Quản lý học sinh:** Tìm kiếm, lọc theo tuyến & trạng thái điểm danh, phân bổ trạm đón cố định, quản lý thông tin liên hệ phụ huynh và ghi chú đặc biệt.
 - **Trung tâm cảnh báo sự cố:** Tiếp nhận sự cố từ tài xế theo thời gian thực, lọc theo trạng thái và xác nhận đã xử lý.
 
+### 4. 📡 Theo dõi GPS Trực Tiếp Ngoài Đường — Live Track (`/track?bus=BUS-01`)
+- **Đồng bộ Firebase Realtime Database:** Lắng nghe tọa độ sống tại `buses/{busId}/live` và vệt đường đi tại `buses/{busId}/history/{tripId}`.
+- **Vẽ vệt đường đi thực tế (GPS Trail Polyline):** Hiển thị chính xác cung đường xe đã đi qua kèm điểm xuất phát, vòng tròn sai số GPS (`±m`), tốc độ (`km/h`) và hướng la bàn.
+- **Cảnh báo mất tín hiệu GPS tự động:** Tự đếm từng giây từ gói tin gần nhất; cảnh báo vàng khi chậm quá `15 giây` và bật cảnh báo đỏ **MẤT TÍN HIỆU GPS** khi quá `30 giây`.
+- **Tính khoảng cách & ETA linh hoạt đến trạm đích:** Cho phép chọn trạm trên tuyến, dùng **vị trí thực của máy đang xem** hoặc **nhấp trực tiếp lên bản đồ** để đặt điểm đích test ngoài đường.
+
 ### 2. 📱 Tài xế — Driver Mobile-First (`/driver`)
-- **Thiết kế tối ưu thao tác một tay trên điện thoại:** Thanh điều hướng đáy 4 tab (`Chuyến đi`, `Điểm danh`, `Bản đồ`, `Sự cố`) và nút bấm kích thước lớn dễ thao tác.
-- **Điều khiển chuyến xe:** Bắt đầu / kết thúc chuyến (có hộp thoại xác nhận tránh bấm nhầm, tự động xác nhận học sinh xuống xe an toàn khi kết thúc tại trường).
-- **Điểm danh nhanh lên/xuống xe:** Lọc học sinh theo trạng thái, chạm nhanh 1 nút (`Lên xe`, `Xuống xe`, `Vắng`), ghi nhận tự động dấu thời gian và lịch sử điểm danh.
-- **Gửi cảnh báo sự cố khẩn cấp:** Chọn nhanh loại sự cố (Kẹt xe, Hỏng xe, Thời tiết xấu, Y tế học sinh, Khác), chọn mức độ nghiêm trọng, tự động đính kèm vị trí GPS gửi ngay đến Admin & Phụ huynh.
-- **Hỗ trợ 2 nguồn GPS:** Chế độ **Mô phỏng xe chạy (Simulate GPS)** để demo trên laptop hoặc **Lấy GPS thiết bị thật** qua Geolocation API khi chạy trên điện thoại.
+- **Phát GPS thật ngoài đường (`watchPosition`):** Tích hợp bộ lọc nhiễu GPS (loại sai số `> 65m`, lọc nhảy tọa độ `> 130 km/h`, lọc rung lắc tại chỗ `< 4m`, tự tính tốc độ & hướng đi khi iOS trả về `null`), tự động **giữ sáng màn hình (`Wake Lock API`)** và cảnh báo rõ nếu truy cập bằng `http://` không an toàn.
+- **Giả lập chạy thử (`Simulate GPS`):** Phát trực tiếp gói tin chuẩn lên Firebase RTDB để test giữa 2 máy ngay cả khi đang ngồi trong nhà.
+- **Điểm danh & Sự cố một chạm:** Thanh điều hướng đáy 4 tab (`Chuyến đi`, `Điểm danh`, `Bản đồ`, `Sự cố`), chia sẻ nhanh link `/track?bus=BUS-01`.
 
 ### 3. 👨‍👩‍👧 Phụ huynh — Parent Tracking (`/parent`)
 - **Theo dõi vị trí xe real-time:** Bản đồ OpenStreetMap đánh dấu nổi bật **Trạm đón của con**, **Điểm trường** và vị trí xe buýt đang di chuyển.
@@ -204,7 +209,38 @@ npm run start       # Khởi chạy bản production
 
 ---
 
-## ☁️ Kết nối Supabase Realtime
+## 🔥 Kết nối Firebase Realtime Database & Test ngoài đường (2 thiết bị)
+
+Hệ thống hỗ trợ sẵn **Firebase Realtime Database** theo đúng cấu trúc `buses/{busId}/live` và `buses/{busId}/history/{tripId}` để điện thoại tài xế truyền GPS thật sang máy phụ huynh/admin qua mạng 4G/Wi-Fi.
+
+### Bước 1: Tạo Web App & bật Realtime Database trên Firebase Console
+1. Mở dự án Firebase của bạn (ví dụ `school-bus-tracking-ac347`).
+2. Tại **Project Overview**, bấm **+ Add app** → chọn biểu tượng **Web (`</>`)** → đặt tên `Sao Mai Bus Web` → sao chép thông số trong `firebaseConfig`.
+3. Vào menu trái **Build → Realtime Database → Create Database** → chọn khu vực **Singapore (`asia-southeast1`)** → bắt đầu ở chế độ **Test mode** (hoặc dán file [`firebase/database.rules.json`](./firebase/database.rules.json) vào tab **Rules**).
+
+### Bước 2: Dán cấu hình vào `.env.local`
+Tạo file `.env.local` ở thư mục gốc (từ [`.env.example`](./.env.example)):
+
+```env
+NEXT_PUBLIC_FIREBASE_API_KEY=AIzaSy...
+NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=school-bus-tracking-ac347.firebaseapp.com
+NEXT_PUBLIC_FIREBASE_DATABASE_URL=https://school-bus-tracking-ac347-default-rtdb.asia-southeast1.firebasedatabase.app
+NEXT_PUBLIC_FIREBASE_PROJECT_ID=school-bus-tracking-ac347
+NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=school-bus-tracking-ac347.firebasestorage.app
+NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=1234567890
+NEXT_PUBLIC_FIREBASE_APP_ID=1:1234567890:web:abcdef123456
+```
+
+### Bước 3: Deploy lên Vercel (bắt buộc HTTPS cho GPS trên điện thoại)
+1. Import repo GitHub này vào [vercel.com](https://vercel.com).
+2. Trong mục **Environment Variables**, dán đầy đủ 7 biến `NEXT_PUBLIC_FIREBASE_*` ở trên → bấm **Deploy**.
+3. **Test ngoài đường với 2 thiết bị:**
+   - **Thiết bị 1 (Điện thoại di chuyển):** Mở `https://<ten-app>.vercel.app/driver` → chọn `BUS-01` → bấm **Bắt đầu phát GPS thật ngoài đường** (tự động lọc nhiễu & giữ sáng màn hình).
+   - **Thiết bị 2 (Laptop/Điện thoại theo dõi):** Mở `https://<ten-app>.vercel.app/track?bus=BUS-01` → bấm **Vị trí của tôi** để theo dõi xe chạy trực tiếp, vệt đường đi, tốc độ và ETA đếm ngược!
+
+---
+
+## ☁️ Kết nối Supabase Realtime (Tùy chọn cho CRUD quản trị)
 
 Khi muốn chuyển từ chế độ Demo sang cơ sở dữ liệu đám mây thật trên **Supabase**:
 

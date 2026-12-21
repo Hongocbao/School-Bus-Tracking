@@ -3,6 +3,11 @@ import {
   getPolylineLengthKm,
   interpolateAlongPolyline,
 } from './geoService';
+import {
+  generateTripId,
+  liveGpsService,
+  toLiveBusCode,
+} from './liveGpsService';
 import { trackingStore } from './trackingStore';
 
 export type SimulationSpeed = 1 | 2 | 5;
@@ -20,6 +25,7 @@ class GpsSimulator {
   private targetBusId: string | null = null;
   private listeners = new Set<SimListener>();
   private dwellTicks = new Map<string, number>();
+  private simTripIds = new Map<string, string>();
 
   public getState() {
     return {
@@ -52,10 +58,16 @@ class GpsSimulator {
     // Tự động đưa các xe mục tiêu đang chờ/hoàn thành sang trạng thái đang chạy để demo trực quan
     const snap = trackingStore.getSnapshot();
     const busesToActivate = snap.buses.filter((b) =>
-      targetBusId ? b.id === targetBusId : b.routeId !== null && b.status !== 'maintenance'
+      targetBusId
+        ? b.id === targetBusId
+        : b.routeId !== null && b.status !== 'maintenance'
     );
 
     for (const bus of busesToActivate) {
+      if (!this.simTripIds.has(bus.id)) {
+        this.simTripIds.set(bus.id, generateTripId(bus.id));
+      }
+
       if (bus.tripStatus !== 'in_progress') {
         const route = snap.routes.find((r) => r.id === bus.routeId);
         const startPt = route?.waypoints[0];
@@ -63,11 +75,16 @@ class GpsSimulator {
           status: 'running',
           tripStatus: 'in_progress',
           routeProgress: bus.tripStatus === 'completed' ? 0 : bus.routeProgress,
-          currentStopIndex: bus.tripStatus === 'completed' ? 0 : bus.currentStopIndex,
+          currentStopIndex:
+            bus.tripStatus === 'completed' ? 0 : bus.currentStopIndex,
           currentLat:
-            bus.tripStatus === 'completed' && startPt ? startPt.lat : bus.currentLat,
+            bus.tripStatus === 'completed' && startPt
+              ? startPt.lat
+              : bus.currentLat,
           currentLng:
-            bus.tripStatus === 'completed' && startPt ? startPt.lng : bus.currentLng,
+            bus.tripStatus === 'completed' && startPt
+              ? startPt.lng
+              : bus.currentLng,
           speedKmh: 28,
         });
       }
@@ -128,6 +145,14 @@ class GpsSimulator {
 
       if (waypoints.length < 2) continue;
 
+      const tripId =
+        this.simTripIds.get(bus.id) ??
+        (() => {
+          const id = generateTripId(bus.id);
+          this.simTripIds.set(bus.id, id);
+          return id;
+        })();
+
       // Dừng ngắn tại trạm để mô phỏng đón học sinh
       const remainingDwell = this.dwellTicks.get(bus.id) ?? 0;
       if (remainingDwell > 0) {
@@ -135,42 +160,82 @@ class GpsSimulator {
         trackingStore.updateBusTelemetry(bus.id, {
           speedKmh: 0,
         });
+        void liveGpsService.publishLiveGps(
+          {
+            busId: toLiveBusCode(bus.id),
+            tripId,
+            lat: bus.currentLat,
+            lng: bus.currentLng,
+            speedKmh: 0,
+            heading: bus.heading,
+            accuracy: 8,
+            status: 'stopped',
+            updatedAt: Date.now(),
+          },
+          false
+        );
         continue;
       }
 
       const totalLenKm = Math.max(0.5, getPolylineLengthKm(waypoints));
-      // Tốc độ mô phỏng thực tế 24 - 38 km/h nhân hệ số tốc độ demo
       const baseSpeedKmh =
         bus.status === 'delayed'
           ? 16 + Math.random() * 6
           : 26 + Math.random() * 12;
 
-      // Quãng đường di chuyển trong 1 giây (km) * hệ số tốc độ * 3.2 để demo rõ nét trên bản đồ
       const distStepKm = (baseSpeedKmh / 3600) * this.speed * 3.8;
       let nextProgress = bus.routeProgress + distStepKm / totalLenKm;
 
       if (nextProgress >= 1) {
-        // Vòng lại đầu tuyến sau 2 giây dừng ở trường để người xem demo có thể quan sát liên tục
         nextProgress = 0;
         this.dwellTicks.set(bus.id, 2);
+        // Khởi tạo tripId mới cho vòng lặp mới để vệt đường sạch đẹp
+        this.simTripIds.set(bus.id, generateTripId(bus.id));
       }
 
-      const { point, heading } = interpolateAlongPolyline(waypoints, nextProgress);
-      const nextStopIdx = computeCurrentStopIndex(waypoints, stops, nextProgress);
+      const { point, heading } = interpolateAlongPolyline(
+        waypoints,
+        nextProgress
+      );
+      const nextStopIdx = computeCurrentStopIndex(
+        waypoints,
+        stops,
+        nextProgress
+      );
 
-      // Khi vừa chạm trạm mới, cho xe dừng 2 nhịp đón học sinh
       if (nextStopIdx !== bus.currentStopIndex && nextProgress > 0.05) {
         this.dwellTicks.set(bus.id, 2);
       }
 
+      const lat = Number(point.lat.toFixed(6));
+      const lng = Number(point.lng.toFixed(6));
+      const roundedHeading = Math.round(heading);
+      const roundedSpeed = Number(baseSpeedKmh.toFixed(1));
+
       trackingStore.updateBusTelemetry(bus.id, {
-        currentLat: Number(point.lat.toFixed(6)),
-        currentLng: Number(point.lng.toFixed(6)),
-        heading: Math.round(heading),
-        speedKmh: Math.round(baseSpeedKmh),
+        currentLat: lat,
+        currentLng: lng,
+        heading: roundedHeading,
+        speedKmh: Math.round(roundedSpeed),
         routeProgress: Number(nextProgress.toFixed(4)),
         currentStopIndex: nextStopIdx,
       });
+
+      // Đồng bộ đồng thời vào Firebase RTDB / LiveGpsService (buses/{busId}/live & history)
+      void liveGpsService.publishLiveGps(
+        {
+          busId: toLiveBusCode(bus.id),
+          tripId: this.simTripIds.get(bus.id) ?? tripId,
+          lat,
+          lng,
+          speedKmh: roundedSpeed,
+          heading: roundedHeading,
+          accuracy: Math.round(6 + Math.random() * 7),
+          status: 'running',
+          updatedAt: Date.now(),
+        },
+        true
+      );
     }
   }
 }

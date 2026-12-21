@@ -1,0 +1,22 @@
+{
+  "rules": {
+    "buses": {
+      "$busId": {
+        "live": {
+          ".read": true,
+          ".write": true,
+          ".validate": "newData.hasChildren(['busId', 'tripId', 'lat', 'lng', 'speedKmh', 'heading', 'accuracy', 'status', 'updatedAt']) && newData.child('lat').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lng').isNumber() && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180 && newData.child('updatedAt').isNumber()"
+        },
+        "history": {
+          "$tripId": {
+            ".read": true,
+            ".write": true,
+            "$pointId": {
+              ".validate": "newData.hasChildren(['lat', 'lng', 'speedKmh', 'heading', 'accuracy', 'updatedAt']) && newData.child('lat').isNumber() && newData.child('lng').isNumber()"
+            }
+          }
+        }
+      }
+    }
+  }
+}
