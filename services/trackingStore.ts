@@ -14,6 +14,7 @@ import {
   Bus,
   BusFormInput,
   BusRoute,
+  GeoPoint,
   IncidentAlert,
   IncidentFormInput,
   RouteFormInput,
@@ -346,8 +347,20 @@ class TrackingStore {
       lng: SCHOOL_INFO.lng,
     };
 
+    // Tạo mã tuần tự bus-04, bus-05... để không bao giờ trùng mã phát GPS live BUS-01/02/03
+    const existingNums = this.snapshot.buses
+      .map((b) => {
+        const m = b.id.match(/^bus-(\d+)$/i);
+        return m ? Number(m[1]) : 0;
+      })
+      .filter((n) => Number.isFinite(n));
+    const nextNum = Math.max(0, ...existingNums) + 1;
+    const sequentialId = `bus-${String(nextNum).padStart(2, '0')}`;
+
     const newBus: Bus = {
-      id: generateId('bus'),
+      id: this.snapshot.buses.some((b) => b.id === sequentialId)
+        ? generateId('bus')
+        : sequentialId,
       plateNumber: input.plateNumber.toUpperCase(),
       name: input.name,
       capacity: input.capacity,
@@ -438,9 +451,63 @@ class TrackingStore {
   // ==========================================================================
   // QUẢN LÝ TUYẾN ĐƯỜNG (ROUTE CRUD)
   // ==========================================================================
-  public async createRoute(input: RouteFormInput): Promise<BusRoute> {
+  public async createRoute(
+    input: RouteFormInput,
+    options?: {
+      initialStops?: Omit<StopFormInput, 'routeId'>[];
+    }
+  ): Promise<BusRoute> {
+    const routeId = generateId('route');
+    const providedStops = options?.initialStops ?? [];
+
+    const createdStops: Stop[] =
+      providedStops.length > 0
+        ? providedStops
+            .slice()
+            .sort((a, b) => a.orderIndex - b.orderIndex)
+            .map((st, idx) => ({
+              id: generateId('stop'),
+              routeId,
+              name: st.name.trim(),
+              address: st.address.trim(),
+              lat: st.lat,
+              lng: st.lng,
+              orderIndex: idx + 1,
+              scheduledTime: st.scheduledTime || input.startTime,
+              isSchool: Boolean(st.isSchool),
+            }))
+        : [
+            {
+              id: generateId('stop'),
+              routeId,
+              name: SCHOOL_INFO.name,
+              address: SCHOOL_INFO.address,
+              lat: SCHOOL_INFO.lat,
+              lng: SCHOOL_INFO.lng,
+              orderIndex: 1,
+              scheduledTime: input.endTime,
+              isSchool: true,
+            },
+          ];
+
+    const waypoints: GeoPoint[] =
+      createdStops.length >= 2
+        ? createdStops.map((s) => ({ lat: s.lat, lng: s.lng }))
+        : createdStops.length === 1
+          ? [
+              {
+                lat: Number((createdStops[0].lat - 0.008).toFixed(6)),
+                lng: Number((createdStops[0].lng - 0.008).toFixed(6)),
+              },
+              { lat: createdStops[0].lat, lng: createdStops[0].lng },
+            ]
+          : [
+              { lat: SCHOOL_INFO.lat - 0.012, lng: SCHOOL_INFO.lng - 0.012 },
+              { lat: SCHOOL_INFO.lat, lng: SCHOOL_INFO.lng },
+            ];
+
     const newRoute: BusRoute = {
-      id: generateId('route'),
+      id: routeId,
       code: input.code.toUpperCase(),
       name: input.name,
       description: input.description,
@@ -449,29 +516,13 @@ class TrackingStore {
       startTime: input.startTime,
       endTime: input.endTime,
       isActive: input.isActive,
-      waypoints: [
-        { lat: SCHOOL_INFO.lat - 0.012, lng: SCHOOL_INFO.lng - 0.012 },
-        { lat: SCHOOL_INFO.lat, lng: SCHOOL_INFO.lng },
-      ],
-    };
-
-    // Tự động tạo điểm đến là trường học để tuyến có sẵn tối thiểu 1 trạm
-    const schoolStop: Stop = {
-      id: generateId('stop'),
-      routeId: newRoute.id,
-      name: SCHOOL_INFO.name,
-      address: SCHOOL_INFO.address,
-      lat: SCHOOL_INFO.lat,
-      lng: SCHOOL_INFO.lng,
-      orderIndex: 1,
-      scheduledTime: input.endTime,
-      isSchool: true,
+      waypoints,
     };
 
     this.snapshot = {
       ...this.snapshot,
       routes: [...this.snapshot.routes, newRoute],
-      stops: [...this.snapshot.stops, schoolStop],
+      stops: [...this.snapshot.stops, ...createdStops],
     };
     this.emit(true);
 
@@ -479,10 +530,61 @@ class TrackingStore {
     if (supabase) {
       await this.syncToSupabase(async () => {
         await supabase.from('routes').insert(mapRouteToDb(newRoute));
-        await supabase.from('stops').insert(mapStopToDb(schoolStop));
+        await supabase.from('stops').insert(createdStops.map(mapStopToDb));
       });
     }
     return newRoute;
+  }
+
+  /** Cập nhật lộ trình polyline chuẩn của tuyến từ vệt GPS chạy thực tế ngoài đường */
+  public async updateRouteWaypoints(
+    routeId: string,
+    waypoints: GeoPoint[]
+  ): Promise<BusRoute | null> {
+    if (waypoints.length < 2) return null;
+    const existing = this.snapshot.routes.find((r) => r.id === routeId);
+    if (!existing) return null;
+
+    // Giảm mật độ tối đa ~120 điểm để giữ mượt đường đi mà đồng bộ Firebase nhanh
+    const maxPts = 120;
+    const stride = waypoints.length > maxPts ? Math.ceil(waypoints.length / maxPts) : 1;
+    const compact: GeoPoint[] = [];
+    for (let i = 0; i < waypoints.length; i += stride) {
+      compact.push({
+        lat: Number(waypoints[i].lat.toFixed(6)),
+        lng: Number(waypoints[i].lng.toFixed(6)),
+      });
+    }
+    const last = waypoints[waypoints.length - 1];
+    const lastCompact = compact[compact.length - 1];
+    if (
+      !lastCompact ||
+      lastCompact.lat !== Number(last.lat.toFixed(6)) ||
+      lastCompact.lng !== Number(last.lng.toFixed(6))
+    ) {
+      compact.push({
+        lat: Number(last.lat.toFixed(6)),
+        lng: Number(last.lng.toFixed(6)),
+      });
+    }
+
+    const updated: BusRoute = { ...existing, waypoints: compact };
+    this.snapshot = {
+      ...this.snapshot,
+      routes: this.snapshot.routes.map((r) => (r.id === routeId ? updated : r)),
+    };
+    this.emit(true);
+
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      await this.syncToSupabase(async () => {
+        await supabase
+          .from('routes')
+          .update({ waypoints: compact })
+          .eq('id', routeId);
+      });
+    }
+    return updated;
   }
 
   public async updateRoute(

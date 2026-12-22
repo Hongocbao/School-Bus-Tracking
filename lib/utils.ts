@@ -53,12 +53,36 @@ export function formatRelativeMinutes(iso: string | null | undefined): string {
   return formatDateTime(iso);
 }
 
-export function formatPhone(phone: string): string {
+export function normalizePhoneDigits(phone: string): string {
   const digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('84') && digits.length >= 11) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
+export function formatPhone(phone: string): string {
+  const digits = normalizePhoneDigits(phone);
   if (digits.length === 10) {
     return `${digits.slice(0, 4)} ${digits.slice(4, 7)} ${digits.slice(7)}`;
   }
   return phone;
+}
+
+export function toTelHref(phone: string): string {
+  const digits = normalizePhoneDigits(phone);
+  return `tel:${digits || phone.replace(/\s+/g, '')}`;
+}
+
+export function toSmsHref(phone: string, body?: string): string {
+  const digits = normalizePhoneDigits(phone);
+  if (!body) return `sms:${digits}`;
+  return `sms:${digits}?body=${encodeURIComponent(body)}`;
+}
+
+export function toZaloHref(phone: string): string {
+  const digits = normalizePhoneDigits(phone);
+  return `https://zalo.me/${digits}`;
 }
 
 export const BUS_STATUS_META: Record<

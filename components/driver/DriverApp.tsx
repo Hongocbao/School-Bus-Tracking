@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link';
 import {
   AlertTriangle,
+  BookmarkCheck,
   Bus as BusIcon,
   Check,
   CheckCircle2,
@@ -62,13 +63,17 @@ import { extractFieldErrors, incidentFormSchema } from '@/lib/validators';
 import { BusMap } from '@/components/map/BusMap';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ContactSupportPanel } from '@/components/support/ContactSupportPanel';
+import { QuickCallButton } from '@/components/call/QuickCallButton';
+import { SCHOOL_INFO } from '@/data/mock';
 import {
   formatCompassDirection,
   generateTripId,
   getLiveTransportMode,
+  getPolylineLengthKm,
   GpsNoiseFilter,
   isInsecureMobileContext,
   liveGpsService,
+  reverseGeocodePoint,
   SimulationSpeed,
   toLiveBusCode,
 } from '@/services';
@@ -141,6 +146,9 @@ export function DriverApp() {
     setSimSpeed,
     startTrip,
     endTrip,
+    saveTripSnapshot,
+    createStop,
+    updateRouteWaypoints,
     markAttendance,
     reportIncident,
     updateBusGps,
@@ -180,8 +188,11 @@ export function DriverApp() {
   const [wakeLockEnabled, setWakeLockEnabled] = useState(false);
   const [wakeLockSupported, setWakeLockSupported] = useState(true);
   const [copiedTrackLink, setCopiedTrackLink] = useState(false);
+  const [savingFieldSample, setSavingFieldSample] = useState(false);
+  const [pinningCurrentStop, setPinningCurrentStop] = useState(false);
 
   const watchIdRef = useRef<number | null>(null);
+  const trailPointsRef = useRef<GpsTrailPoint[]>([]);
   const noiseFilterRef = useRef<GpsNoiseFilter>(new GpsNoiseFilter());
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const wantWakeLockRef = useRef(false);
@@ -277,6 +288,7 @@ export function DriverApp() {
       busCode,
       activeTripId,
       (pts) => {
+        trailPointsRef.current = pts;
         setTrailPoints(pts);
       }
     );
@@ -517,6 +529,89 @@ export function DriverApp() {
     }
   };
 
+  // Lưu vệt GPS đang chạy thật ngoài đường thành Dữ liệu mẫu thật (Lịch sử + Lộ trình chuẩn của tuyến)
+  const handleSaveRealGpsSample = async (syncAsRoutePath: boolean) => {
+    if (!bus) return;
+    const latestTrail =
+      trailPointsRef.current.length > 0 ? trailPointsRef.current : trailPoints;
+    setSavingFieldSample(true);
+    try {
+      const saved = await saveTripSnapshot({
+        busId: bus.id,
+        tripId: activeTripId || lastLivePayload?.tripId || undefined,
+        trailPoints: latestTrail,
+        source: liveGpsActive || filterStats.acceptedCount > 0 ? 'real_gps' : 'simulated',
+      });
+      if (syncAsRoutePath && bus.routeId && saved && saved.path.length >= 2) {
+        await updateRouteWaypoints(
+          bus.routeId,
+          saved.path.map((p) => ({ lat: p.lat, lng: p.lng }))
+        );
+      }
+    } finally {
+      setSavingFieldSample(false);
+    }
+  };
+
+  // Chấm vị trí GPS thực tế đang đứng ngoài đường làm Trạm dừng mới cho tuyến
+  const handlePinCurrentPositionAsStop = async () => {
+    if (!bus || !bus.routeId) {
+      pushToast({
+        type: 'error',
+        title: 'Xe chưa được gắn tuyến đường',
+        description: 'Vui lòng nhờ Admin gắn tuyến cho xe trước khi ghi trạm.',
+      });
+      return;
+    }
+
+    const resolveCoord = async (): Promise<{ lat: number; lng: number } | null> => {
+      if (lastLivePayload) {
+        return { lat: lastLivePayload.lat, lng: lastLivePayload.lng };
+      }
+      if (typeof navigator !== 'undefined' && navigator.geolocation) {
+        return new Promise((resolve) => {
+          navigator.geolocation.getCurrentPosition(
+            (pos) =>
+              resolve({
+                lat: Number(pos.coords.latitude.toFixed(6)),
+                lng: Number(pos.coords.longitude.toFixed(6)),
+              }),
+            () => resolve({ lat: bus.currentLat, lng: bus.currentLng }),
+            { enableHighAccuracy: true, timeout: 8000 }
+          );
+        });
+      }
+      return { lat: bus.currentLat, lng: bus.currentLng };
+    };
+
+    setPinningCurrentStop(true);
+    try {
+      const pt = await resolveCoord();
+      if (!pt) return;
+      const geo = await reverseGeocodePoint(pt.lat, pt.lng);
+      const now = new Date();
+      const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(
+        now.getMinutes()
+      ).padStart(2, '0')}`;
+      const pickupCount = routeStops.filter((s) => !s.isSchool).length;
+
+      await createStop({
+        routeId: bus.routeId,
+        name: geo?.name ?? `Trạm thực tế #${pickupCount + 1}`,
+        address:
+          geo?.address ??
+          `Tọa độ GPS thực tế (${pt.lat.toFixed(5)}, ${pt.lng.toFixed(5)})`,
+        lat: pt.lat,
+        lng: pt.lng,
+        orderIndex: pickupCount + 1,
+        scheduledTime: hhmm,
+        isSchool: false,
+      });
+    } finally {
+      setPinningCurrentStop(false);
+    }
+  };
+
   const currentStop = routeStops[bus?.currentStopIndex ?? 0];
   const isThisBusSimulating =
     simRunning && (simTargetBusId === null || simTargetBusId === bus?.id);
@@ -671,8 +766,22 @@ export function DriverApp() {
             className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:bg-amber-50 hover:border-amber-300"
           >
             <History className="h-3.5 w-3.5 text-amber-600" />
-            <span>Lịch sử chuyến đã đi</span>
+            <span>Lịch sử chuyến</span>
           </Link>
+          <QuickCallButton
+            target={{
+              name: 'Văn phòng Điều hành (Admin)',
+              phone: SCHOOL_INFO.hotline,
+              roleLabel: 'Hotline điều phối nhà trường',
+              calleeRole: 'admin',
+              busId: bus.id,
+              smsBody: `TX. ${bus.driverName} (${bus.plateNumber}) liên hệ Văn phòng điều hành.`,
+            }}
+            label="Gọi Admin"
+            showPhone={false}
+            variant="subtle"
+            className="py-2"
+          />
           <Link
             href="/install"
             className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
@@ -920,9 +1029,50 @@ export function DriverApp() {
                   className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/60 px-4 py-2.5 text-xs font-bold text-slate-200 transition hover:bg-slate-800"
                 >
                   <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                  <span>Kết thúc chuyến & xác nhận học sinh xuống trường</span>
+                  <span>Kết thúc chuyến &amp; lưu hành trình vào lịch sử</span>
                 </button>
               )}
+
+              {/* Công cụ thu thập dữ liệu mẫu thực tế ngoài đường */}
+              <div className="mt-1 rounded-xl border border-slate-700/80 bg-slate-800/60 p-3">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold text-amber-300">
+                    Ghi dữ liệu mẫu thực tế ngoài đường
+                  </span>
+                  <span className="font-mono text-slate-300">
+                    {getPolylineLengthKm(trailPoints).toFixed(2)} km •{' '}
+                    {trailPoints.length} điểm
+                  </span>
+                </div>
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    disabled={pinningCurrentStop}
+                    onClick={() => void handlePinCurrentPositionAsStop()}
+                    className="flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-2 text-[11.5px] font-bold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50"
+                  >
+                    <MapPin className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {pinningCurrentStop
+                        ? 'Đang ghim trạm...'
+                        : 'Ghim vị trí này làm Trạm'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingFieldSample}
+                    onClick={() => void handleSaveRealGpsSample(true)}
+                    className="flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-2 text-[11.5px] font-bold text-emerald-200 transition hover:bg-emerald-500/30 disabled:opacity-50"
+                  >
+                    <BookmarkCheck className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {savingFieldSample
+                        ? 'Đang lưu...'
+                        : 'Lưu vệt GPS làm mẫu tuyến'}
+                    </span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* Bộ lọc nhiễu GPS (hiển thị khi đã nhận tín hiệu thật) */}
@@ -1182,15 +1332,19 @@ export function DriverApp() {
                           Trạm: <strong>{stop?.name ?? 'Chưa gắn trạm'}</strong>
                         </span>
                       </p>
-                      <div className="mt-1 flex items-center gap-3 text-xs text-slate-500">
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                         <span>PH: {stu.parentName}</span>
-                        <a
-                          href={`tel:${stu.parentPhone}`}
-                          className="inline-flex items-center gap-1 font-semibold text-blue-700"
-                        >
-                          <Phone className="h-3 w-3" />
-                          {formatPhone(stu.parentPhone)}
-                        </a>
+                        <QuickCallButton
+                          target={{
+                            name: `PH. ${stu.parentName}`,
+                            phone: stu.parentPhone,
+                            roleLabel: `Phụ huynh bé ${stu.fullName}`,
+                            calleeRole: 'parent',
+                            busId: bus.id,
+                            smsBody: `Chào anh/chị ${stu.parentName}, tài xế xe ${bus.plateNumber} liên hệ về chuyến đưa đón bé ${stu.fullName}.`,
+                          }}
+                          variant="inline"
+                        />
                       </div>
                       {stu.notes && (
                         <p className="mt-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900">
@@ -1711,9 +1865,13 @@ export function DriverApp() {
         open={confirmEndTrip}
         onClose={() => setConfirmEndTrip(false)}
         onConfirm={() => {
-          const wasRealGps = liveGpsActive;
-          const capturedTripId = activeTripId || lastLivePayload?.tripId || undefined;
-          const capturedTrail = [...trailPoints];
+          const wasRealGps = liveGpsActive || filterStats.acceptedCount > 0;
+          const capturedTripId =
+            activeTripId || lastLivePayload?.tripId || undefined;
+          const capturedTrail =
+            trailPointsRef.current.length > 0
+              ? [...trailPointsRef.current]
+              : [...trailPoints];
           void stopRealGpsBroadcast(true);
           void endTrip(bus.id, {
             tripId: capturedTripId,

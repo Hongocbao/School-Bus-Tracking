@@ -23,12 +23,16 @@ import {
   AccountApprovalStatus,
   AttendanceStatus,
   BackendMode,
+  Bus,
   BusFormInput,
+  BusRoute,
   CompletedTripRecord,
+  GeoPoint,
   GpsTrailPoint,
   IncidentFormInput,
   RegisteredAccount,
   RouteFormInput,
+  Stop,
   StopFormInput,
   StudentFormInput,
   SupportTicket,
@@ -60,13 +64,20 @@ interface TrackingContextValue {
   toggleSimulation: (busId?: string | null) => void;
   setSimSpeed: (speed: SimulationSpeed) => void;
   // CRUD & Actions
-  createBus: (input: BusFormInput) => Promise<void>;
+  createBus: (input: BusFormInput) => Promise<Bus>;
   updateBus: (id: string, input: BusFormInput) => Promise<void>;
   deleteBus: (id: string) => Promise<void>;
-  createRoute: (input: RouteFormInput) => Promise<void>;
+  createRoute: (
+    input: RouteFormInput,
+    options?: { initialStops?: Omit<StopFormInput, 'routeId'>[] }
+  ) => Promise<BusRoute>;
   updateRoute: (id: string, input: RouteFormInput) => Promise<void>;
+  updateRouteWaypoints: (
+    routeId: string,
+    waypoints: GeoPoint[]
+  ) => Promise<void>;
   deleteRoute: (id: string) => Promise<void>;
-  createStop: (input: StopFormInput) => Promise<void>;
+  createStop: (input: StopFormInput) => Promise<Stop>;
   updateStop: (id: string, input: StopFormInput) => Promise<void>;
   deleteStop: (id: string) => Promise<void>;
   createStudent: (input: StudentFormInput) => Promise<void>;
@@ -350,12 +361,13 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
       toggleSimulation,
       setSimSpeed,
       createBus: async (input) => {
-        await trackingStore.createBus(input);
+        const created = await trackingStore.createBus(input);
         pushToast({
           type: 'success',
           title: 'Thêm xe buýt thành công',
-          description: `Xe ${input.plateNumber.toUpperCase()} đã được lưu vào hệ thống.`,
+          description: `Xe ${created.plateNumber} (${toLiveBusCode(created.id)}) đã được lưu vào hệ thống.`,
         });
+        return created;
       },
       updateBus: async (id, input) => {
         await trackingStore.updateBus(id, input);
@@ -372,13 +384,15 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           title: 'Đã xóa xe buýt khỏi danh sách',
         });
       },
-      createRoute: async (input) => {
-        await trackingStore.createRoute(input);
+      createRoute: async (input, options) => {
+        const created = await trackingStore.createRoute(input, options);
+        const stopCount = options?.initialStops?.length ?? 1;
         pushToast({
           type: 'success',
           title: 'Tạo tuyến đường thành công',
-          description: `Tuyến ${input.name} đã sẵn sàng thêm trạm dừng.`,
+          description: `Tuyến ${created.code} — ${created.name} (${stopCount} điểm dừng) đã sẵn sàng hoạt động.`,
         });
+        return created;
       },
       updateRoute: async (id, input) => {
         await trackingStore.updateRoute(id, input);
@@ -386,6 +400,19 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           type: 'success',
           title: 'Cập nhật tuyến đường thành công',
         });
+      },
+      updateRouteWaypoints: async (routeId, waypoints) => {
+        const updated = await trackingStore.updateRouteWaypoints(
+          routeId,
+          waypoints
+        );
+        if (updated) {
+          pushToast({
+            type: 'success',
+            title: 'Đã cập nhật lộ trình mẫu từ GPS thực tế',
+            description: `Tuyến ${updated.code} hiện sử dụng ${updated.waypoints.length} tọa độ thực tế đã ghi nhận.`,
+          });
+        }
       },
       deleteRoute: async (id) => {
         await trackingStore.deleteRoute(id);
@@ -395,12 +422,15 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
         });
       },
       createStop: async (input) => {
-        await trackingStore.createStop(input);
+        const created = await trackingStore.createStop(input);
         pushToast({
           type: 'success',
-          title: 'Thêm trạm dừng thành công',
-          description: `Trạm "${input.name}" đã được cập nhật lên tuyến.`,
+          title: input.isSchool
+            ? 'Đã lưu Điểm đích đến của tuyến'
+            : 'Thêm trạm dừng thành công',
+          description: `"${created.name}" đã được cập nhật lên tuyến.`,
         });
+        return created;
       },
       updateStop: async (id, input) => {
         await trackingStore.updateStop(id, input);

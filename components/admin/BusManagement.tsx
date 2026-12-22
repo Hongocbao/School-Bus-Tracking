@@ -16,6 +16,7 @@ import { BUS_STATUS_META, cn, formatPhone } from '@/lib/utils';
 import { busFormSchema, extractFieldErrors } from '@/lib/validators';
 import { Modal } from '@/components/ui/Modal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { QuickCallButton } from '@/components/call/QuickCallButton';
 
 const EMPTY_FORM: BusFormInput = {
   plateNumber: '',
@@ -212,9 +213,17 @@ export function BusManagement() {
                       <div className="font-semibold text-slate-900">
                         {bus.driverName}
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
-                        <Phone className="h-3 w-3" />
-                        <span>{formatPhone(bus.driverPhone)}</span>
+                      <div className="mt-0.5">
+                        <QuickCallButton
+                          target={{
+                            name: `TX. ${bus.driverName}`,
+                            phone: bus.driverPhone,
+                            roleLabel: `Tài xế xe ${bus.plateNumber}`,
+                            calleeRole: 'driver',
+                            busId: bus.id,
+                          }}
+                          variant="inline"
+                        />
                       </div>
                     </td>
                     <td className="px-5 py-4">

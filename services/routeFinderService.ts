@@ -223,6 +223,80 @@ export async function searchPickupLocation(
 }
 
 /**
+ * Tra cứu ngược (Reverse Geocode) tên đường / địa chỉ miễn phí qua OpenStreetMap Nominatim
+ * khi Admin chấm vị trí trạm dừng hoặc điểm đích trực tiếp trên bản đồ.
+ */
+export async function reverseGeocodePoint(
+  lat: number,
+  lng: number
+): Promise<{ name: string; address: string } | null> {
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=json&zoom=17&addressdetails=1&accept-language=vi&lat=${encodeURIComponent(
+      lat.toFixed(6)
+    )}&lon=${encodeURIComponent(lng.toFixed(6))}`;
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      name?: string;
+      display_name?: string;
+      address?: {
+        road?: string;
+        house_number?: string;
+        suburb?: string;
+        quarter?: string;
+        neighbourhood?: string;
+        city_district?: string;
+        county?: string;
+        city?: string;
+        amenity?: string;
+        building?: string;
+      };
+    };
+    const addr = data.address;
+    const shortName =
+      data.name ||
+      addr?.amenity ||
+      addr?.building ||
+      (addr?.road
+        ? addr.house_number
+          ? `${addr.house_number} ${addr.road}`
+          : `Đường ${addr.road}`
+        : null) ||
+      addr?.suburb ||
+      addr?.quarter ||
+      '';
+
+    const parts = [
+      addr?.house_number && addr?.road
+        ? `${addr.house_number} ${addr.road}`
+        : addr?.road,
+      addr?.quarter || addr?.suburb || addr?.neighbourhood,
+      addr?.city_district || addr?.county,
+      addr?.city,
+    ].filter(Boolean);
+
+    const fullAddress =
+      parts.length > 0
+        ? parts.join(', ')
+        : data.display_name
+            ?.split(',')
+            .slice(0, 4)
+            .join(',')
+            .trim() ?? '';
+
+    if (!shortName && !fullAddress) return null;
+    return {
+      name: shortName || fullAddress.split(',')[0] || 'Điểm dừng trên bản đồ',
+      address: fullAddress || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Quét tất cả tuyến xe & trạm dừng để tìm chuyến đi qua gần đường/vị trí đón của phụ huynh,
  * tính khoảng cách (m/km), phút đi bộ, khớp khung giờ và kiểm tra chỗ trống có thể lên xe.
  */

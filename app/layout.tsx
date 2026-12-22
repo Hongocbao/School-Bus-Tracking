@@ -6,6 +6,7 @@ import { ToastContainer } from '@/components/ui/ToastContainer';
 import { PwaRegistrar } from '@/components/pwa/PwaRegistrar';
 import { TopNav } from '@/components/layout/TopNav';
 import { AiGuideAssistant } from '@/components/ai/AiGuideAssistant';
+import { VoiceCallProvider } from '@/components/call/VoiceCallProvider';
 
 export const metadata: Metadata = {
   title: 'Sao Mai Bus — Hệ thống Giám sát Xe Buýt Đưa Đón Học Sinh',
@@ -55,11 +56,13 @@ export default function RootLayout({
       <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
         <TrackingProvider>
           <AuthProvider>
-            <PwaRegistrar />
-            <TopNav />
-            <main>{children}</main>
-            <AiGuideAssistant />
-            <ToastContainer />
+            <VoiceCallProvider>
+              <PwaRegistrar />
+              <TopNav />
+              <main>{children}</main>
+              <AiGuideAssistant />
+              <ToastContainer />
+            </VoiceCallProvider>
           </AuthProvider>
         </TrackingProvider>
       </body>

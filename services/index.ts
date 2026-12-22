@@ -6,3 +6,4 @@ export * from './tripHistoryService';
 export * from './accountService';
 export * from './supportService';
 export * from './routeFinderService';
+export * from './callService';

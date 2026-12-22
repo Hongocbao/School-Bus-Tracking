@@ -21,6 +21,7 @@ import {
 import { extractFieldErrors, studentFormSchema } from '@/lib/validators';
 import { Modal } from '@/components/ui/Modal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { QuickCallButton } from '@/components/call/QuickCallButton';
 
 export function StudentManagement() {
   const {
@@ -259,13 +260,16 @@ export function StudentManagement() {
                       <div className="font-semibold text-slate-800">
                         {stu.parentName}
                       </div>
-                      <a
-                        href={`tel:${stu.parentPhone}`}
-                        className="mt-0.5 inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline"
-                      >
-                        <Phone className="h-3 w-3" />
-                        <span>{formatPhone(stu.parentPhone)}</span>
-                      </a>
+                      <QuickCallButton
+                        target={{
+                          name: `PH. ${stu.parentName}`,
+                          phone: stu.parentPhone,
+                          roleLabel: `Phụ huynh bé ${stu.fullName} (${stu.grade})`,
+                          calleeRole: 'parent',
+                        }}
+                        variant="inline"
+                        className="mt-0.5"
+                      />
                     </td>
                     <td className="px-5 py-4">
                       <div className="flex items-center gap-1.5 font-semibold text-slate-800">

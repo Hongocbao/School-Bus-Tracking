@@ -25,6 +25,7 @@ import { AccountApprovalStatus, RegisteredAccount } from '@/types';
 import { cn, formatPhone, formatRelativeMinutes } from '@/lib/utils';
 import { Modal } from '@/components/ui/Modal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { QuickCallButton } from '@/components/call/QuickCallButton';
 
 const STATUS_META: Record<
   AccountApprovalStatus,
@@ -360,13 +361,20 @@ export function AccountApprovalManagement() {
                           <Mail className="h-3.5 w-3.5 text-slate-400" />
                           {acc.email}
                         </span>
-                        <a
-                          href={`tel:${acc.phone}`}
-                          className="flex items-center gap-1 font-mono font-bold text-emerald-700 hover:underline"
-                        >
-                          <Phone className="h-3.5 w-3.5" />
-                          {formatPhone(acc.phone)}
-                        </a>
+                        <QuickCallButton
+                          target={{
+                            name: acc.displayName,
+                            phone: acc.phone,
+                            roleLabel:
+                              acc.role === 'parent'
+                                ? 'Phụ huynh đăng ký hồ sơ'
+                                : 'Tài xế đăng ký hồ sơ',
+                            calleeRole: acc.role,
+                            busId: acc.busId ?? null,
+                          }}
+                          variant="inline"
+                          className="font-mono text-emerald-700 hover:text-emerald-900"
+                        />
                         <span className="flex items-center gap-1">
                           <Clock className="h-3.5 w-3.5 text-slate-400" />
                           Đăng ký {formatRelativeMinutes(acc.createdAt)}

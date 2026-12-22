@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useTracking } from '@/hooks/useTracking';
 import { BusMap } from '@/components/map/BusMap';
+import { QuickCallButton } from '@/components/call/QuickCallButton';
 import {
   BUS_STATUS_META,
   cn,
@@ -441,13 +442,16 @@ export function AdminLiveMonitor() {
                     Tài xế: <strong className="text-slate-800">{selectedBus.driverName}</strong>
                   </p>
                 </div>
-                <a
-                  href={`tel:${selectedBus.driverPhone}`}
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
-                >
-                  <Phone className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>{formatPhone(selectedBus.driverPhone)}</span>
-                </a>
+                <QuickCallButton
+                  target={{
+                    name: `TX. ${selectedBus.driverName}`,
+                    phone: selectedBus.driverPhone,
+                    roleLabel: `Tài xế xe ${selectedBus.plateNumber}`,
+                    calleeRole: 'driver',
+                    busId: selectedBus.id,
+                  }}
+                  variant="subtle"
+                />
               </div>
 
               <div className="mt-3 space-y-2.5 text-xs">

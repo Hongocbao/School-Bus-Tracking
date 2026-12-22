@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Route as RouteIcon,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -92,7 +93,13 @@ export function TripHistoryReplay({
   forceBusCodes,
 }: TripHistoryReplayProps) {
   const { session } = useAuth();
-  const { snapshot, tripRecords, deleteTripRecord, pushToast } = useTracking();
+  const {
+    snapshot,
+    tripRecords,
+    deleteTripRecord,
+    updateRouteWaypoints,
+    pushToast,
+  } = useTracking();
 
   // Xác định quyền xem xe theo RBAC nghiêm ngặt
   const allowedBusCodes = useMemo(() => {
@@ -545,6 +552,52 @@ export function TripHistoryReplay({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {canDelete &&
+                      selectedTrip.routeId &&
+                      selectedTrip.path.length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!selectedTrip.routeId) return;
+                            void updateRouteWaypoints(
+                              selectedTrip.routeId,
+                              selectedTrip.path.map((p) => ({
+                                lat: p.lat,
+                                lng: p.lng,
+                              }))
+                            );
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+                          <span>Dùng làm lộ trình mẫu tuyến</span>
+                        </button>
+                      )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob(
+                          [JSON.stringify(selectedTrip, null, 2)],
+                          { type: 'application/json;charset=utf-8' }
+                        );
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `${selectedTrip.id}-sample.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        pushToast({
+                          type: 'success',
+                          title: 'Đã tải dữ liệu mẫu JSON của chuyến xe',
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Download className="h-3.5 w-3.5 text-blue-600" />
+                      <span>Xuất JSON mẫu</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => {

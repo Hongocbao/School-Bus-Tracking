@@ -32,6 +32,7 @@ import {
 import { SCHOOL_INFO } from '@/data/mock';
 import { BusMap } from '@/components/map/BusMap';
 import { ContactSupportPanel } from '@/components/support/ContactSupportPanel';
+import { QuickCallButton } from '@/components/call/QuickCallButton';
 import { Bus, LiveGpsPayload } from '@/types';
 import {
   ATTENDANCE_STATUS_META,
@@ -681,17 +682,40 @@ export function ParentApp() {
               </div>
 
               <div className="mt-3 space-y-2 border-t border-slate-100 pt-3 text-xs">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-500">Tài xế phụ trách</span>
-                  <span className="font-bold text-slate-900">
-                    {bus.driverName}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-900">
+                      {bus.driverName}
+                    </span>
+                    <QuickCallButton
+                      target={{
+                        name: `TX. ${bus.driverName}`,
+                        phone: bus.driverPhone,
+                        roleLabel: `Tài xế xe ${bus.plateNumber}`,
+                        calleeRole: 'driver',
+                        busId: bus.id,
+                        smsBody: `Phụ huynh bé ${student.fullName} liên hệ tài xế xe ${bus.plateNumber}.`,
+                      }}
+                      label="Gọi"
+                      showPhone={false}
+                      variant="subtle"
+                      className="px-2 py-1 text-[11px]"
+                    />
+                  </div>
                 </div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-500">Hotline nhà trường</span>
-                  <span className="font-semibold text-slate-800">
-                    {SCHOOL_INFO.hotline}
-                  </span>
+                  <QuickCallButton
+                    target={{
+                      name: 'Văn phòng Điều hành (Admin)',
+                      phone: SCHOOL_INFO.hotline,
+                      roleLabel: 'Hotline điều phối trường học',
+                      calleeRole: 'admin',
+                      busId: bus.id,
+                    }}
+                    variant="inline"
+                  />
                 </div>
               </div>
             </div>

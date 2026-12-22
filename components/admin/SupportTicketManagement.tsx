@@ -20,6 +20,7 @@ import {
 import { SupportTicket, SupportTicketStatus } from '@/types';
 import { cn, formatPhone, formatRelativeMinutes } from '@/lib/utils';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { QuickCallButton } from '@/components/call/QuickCallButton';
 
 const ADMIN_QUICK_TEMPLATES = [
   'Văn phòng điều hành đã tiếp nhận và chuyển thông tin tới tài xế phụ trách tuyến.',
@@ -174,13 +175,25 @@ export function SupportTicketManagement() {
                       <span className="font-semibold text-slate-800">
                         Người gửi: {ticket.senderName}
                       </span>
-                      <a
-                        href={`tel:${ticket.senderPhone}`}
-                        className="inline-flex items-center gap-1 font-mono font-bold text-emerald-700 hover:underline"
-                      >
-                        <Phone className="h-3.5 w-3.5" />
-                        {formatPhone(ticket.senderPhone)}
-                      </a>
+                      <QuickCallButton
+                        target={{
+                          name: ticket.senderName,
+                          phone: ticket.senderPhone,
+                          roleLabel:
+                            ticket.senderRole === 'parent'
+                              ? 'Phụ huynh'
+                              : ticket.senderRole === 'driver'
+                                ? 'Tài xế'
+                                : 'Khách cần tư vấn',
+                          calleeRole:
+                            ticket.senderRole === 'guest'
+                              ? undefined
+                              : ticket.senderRole,
+                          busId: ticket.busId ?? null,
+                        }}
+                        variant="inline"
+                        className="font-mono text-emerald-700 hover:text-emerald-900"
+                      />
                       {ticket.studentName && (
                         <span>Bé: {ticket.studentName}</span>
                       )}
@@ -192,13 +205,27 @@ export function SupportTicketManagement() {
                   </div>
 
                   <div className="flex items-center gap-1.5">
-                    <a
-                      href={`tel:${ticket.senderPhone}`}
-                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-                    >
-                      <Phone className="h-3.5 w-3.5" />
-                      <span>Gọi tư vấn</span>
-                    </a>
+                    <QuickCallButton
+                      target={{
+                        name: ticket.senderName,
+                        phone: ticket.senderPhone,
+                        roleLabel:
+                          ticket.senderRole === 'parent'
+                            ? 'Phụ huynh'
+                            : ticket.senderRole === 'driver'
+                              ? 'Tài xế'
+                              : 'Khách cần tư vấn',
+                        calleeRole:
+                          ticket.senderRole === 'guest'
+                            ? undefined
+                            : ticket.senderRole,
+                        busId: ticket.busId ?? null,
+                      }}
+                      label="Gọi tư vấn"
+                      showPhone={false}
+                      variant="primary"
+                      className="min-h-8 px-3 py-1.5"
+                    />
                     {ticket.status !== 'resolved' && (
                       <button
                         type="button"

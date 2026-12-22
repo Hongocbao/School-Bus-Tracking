@@ -1,31 +1,48 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
+  Bus as BusIcon,
+  CheckCircle2,
   Clock,
+  Crosshair,
   Edit2,
+  Flag,
   Gauge,
+  LocateFixed,
   MapPin,
   Plus,
+  Radio,
   Route as RouteIcon,
   School,
+  Search,
   Sparkles,
   Trash2,
+  UserPlus,
+  X,
 } from 'lucide-react';
+import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
 import {
+  accountService,
   addMinutesToHHmm,
   estimateRouteStopSchedule,
   haversineDistanceKm,
+  reverseGeocodePoint,
+  searchPickupLocation,
+  toLiveBusCode,
 } from '@/services';
 import {
+  Bus,
   BusRoute,
+  GeoPoint,
   RouteFormInput,
   RouteShift,
   Stop,
   StopFormInput,
 } from '@/types';
-import { cn } from '@/lib/utils';
+import { cn, formatPhone } from '@/lib/utils';
 import {
   extractFieldErrors,
   routeFormSchema,
@@ -34,6 +51,7 @@ import {
 import { Modal } from '@/components/ui/Modal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { BusMap } from '@/components/map/BusMap';
+import { QuickCallButton } from '@/components/call/QuickCallButton';
 import { SCHOOL_INFO } from '@/data/mock';
 
 const ROUTE_COLORS = [
@@ -56,16 +74,40 @@ const EMPTY_ROUTE_FORM: RouteFormInput = {
   isActive: true,
 };
 
+interface DraftRouteStop {
+  tempId: string;
+  name: string;
+  address: string;
+  lat: number;
+  lng: number;
+  scheduledTime: string;
+  isSchool: boolean;
+}
+
+interface PendingPinInfo {
+  lat: number;
+  lng: number;
+  name: string;
+  address: string;
+  resolving: boolean;
+}
+
+type BusAssignMode = 'none' | 'existing_bus' | 'new_bus_driver';
+
 export function RouteStopManagement() {
+  const { session } = useAuth();
   const {
     snapshot,
     tripRecords,
+    registeredAccounts,
     createRoute,
     updateRoute,
     deleteRoute,
     createStop,
     updateStop,
     deleteStop,
+    createBus,
+    updateBus,
     pushToast,
   } = useTracking();
 
@@ -74,14 +116,50 @@ export function RouteStopManagement() {
   );
   const [planningSpeedKmh, setPlanningSpeedKmh] = useState<number>(26);
 
-  // Route modal state
+  // Chấm nhanh ngay trên bản đồ chính của tuyến đang xem
+  const [mapQuickPickMode, setMapQuickPickMode] = useState<boolean>(true);
+  const [mainPendingPin, setMainPendingPin] = useState<PendingPinInfo | null>(
+    null
+  );
+
+  // Modal tạo/sửa tuyến đường (có chấm bản đồ + lưu trạm / điểm đích + gán xe & tài xế mới đăng ký)
   const [routeModalOpen, setRouteModalOpen] = useState(false);
   const [editingRoute, setEditingRoute] = useState<BusRoute | null>(null);
   const [routeForm, setRouteForm] = useState<RouteFormInput>(EMPTY_ROUTE_FORM);
   const [routeErrors, setRouteErrors] = useState<Record<string, string>>({});
   const [deletingRoute, setDeletingRoute] = useState<BusRoute | null>(null);
+  const [savingRoute, setSavingRoute] = useState(false);
 
-  // Stop modal state
+  // Trạng thái chấm trạm & điểm đích trực tiếp trong Modal Tạo tuyến mới
+  const [draftStops, setDraftStops] = useState<DraftRouteStop[]>([]);
+  const [draftPin, setDraftPin] = useState<PendingPinInfo | null>(null);
+  const [draftMapQuery, setDraftMapQuery] = useState('');
+  const [draftSearching, setDraftSearching] = useState(false);
+
+  // Trạng thái gán xe buýt / tài xế mới đăng ký ngay khi tạo tuyến
+  const [busAssignMode, setBusAssignMode] = useState<BusAssignMode>('none');
+  const [selectedExistingBusId, setSelectedExistingBusId] = useState<string>('');
+  const [selectedRegDriverId, setSelectedRegDriverId] = useState<string>('');
+  const [newBusPlate, setNewBusPlate] = useState('');
+  const [newBusName, setNewBusName] = useState('');
+  const [newBusDriverName, setNewBusDriverName] = useState('');
+  const [newBusDriverPhone, setNewBusDriverPhone] = useState('');
+  const [newBusCapacity, setNewBusCapacity] = useState<number>(16);
+
+  // Modal gán nhanh xe / tài xế mới đăng ký cho tuyến ĐÃ CÓ
+  const [assignModalOpen, setAssignModalOpen] = useState(false);
+  const [assignModeExisting, setAssignModeExisting] = useState<
+    'existing_bus' | 'new_bus_driver'
+  >('new_bus_driver');
+  const [assignBusId, setAssignBusId] = useState('');
+  const [assignRegDriverId, setAssignRegDriverId] = useState('');
+  const [assignPlate, setAssignPlate] = useState('');
+  const [assignDriverName, setAssignDriverName] = useState('');
+  const [assignDriverPhone, setAssignDriverPhone] = useState('');
+  const [assignCapacity, setAssignCapacity] = useState<number>(16);
+  const [assigningBus, setAssigningBus] = useState(false);
+
+  // Modal thêm/sửa trạm dừng
   const [stopModalOpen, setStopModalOpen] = useState(false);
   const [editingStop, setEditingStop] = useState<Stop | null>(null);
   const [stopForm, setStopForm] = useState<StopFormInput>({
@@ -114,6 +192,15 @@ export function RouteStopManagement() {
     return snapshot.buses.filter((b) => b.routeId === selectedRoute.id);
   }, [snapshot.buses, selectedRoute]);
 
+  // Danh sách Tài xế mới đăng ký (chờ duyệt hoặc đã duyệt) để Admin gắn ngay vào tuyến mới
+  const registeredDrivers = useMemo(
+    () =>
+      registeredAccounts.filter(
+        (a) => a.role === 'driver' && a.status !== 'rejected' && a.status !== 'suspended'
+      ),
+    [registeredAccounts]
+  );
+
   // Tốc độ trung bình đo được từ lịch sử các chuyến gần nhất của tuyến này
   const measuredRouteSpeedKmh = useMemo(() => {
     if (!selectedRoute) return null;
@@ -143,12 +230,112 @@ export function RouteStopManagement() {
     [routeScheduleEstimate.items]
   );
 
-  // Ước lượng trực tiếp ngay khi Admin chấm tọa độ trạm mới trên bản đồ trong modal
+  // Dự tính nhanh ETA khi Admin chấm 1 điểm trên bản đồ chính
+  const mainPinEtaPreview = useMemo(() => {
+    if (!mainPendingPin || !selectedRoute || routeStops.length === 0) {
+      return null;
+    }
+    const prev = routeStops[routeStops.length - 1];
+    const segKm =
+      haversineDistanceKm(
+        { lat: prev.lat, lng: prev.lng },
+        { lat: mainPendingPin.lat, lng: mainPendingPin.lng }
+      ) * 1.22;
+    const minutes = Math.max(
+      1,
+      Math.round((segKm / Math.max(10, planningSpeedKmh)) * 60)
+    );
+    const suggestedTime = addMinutesToHHmm(
+      prev.scheduledTime || selectedRoute.startTime,
+      minutes
+    );
+    return {
+      prevStopName: prev.name,
+      distanceKm: Number(segKm.toFixed(2)),
+      minutes,
+      suggestedTime,
+    };
+  }, [mainPendingPin, selectedRoute, routeStops, planningSpeedKmh]);
+
+  // Dự tính nhanh ETA khi Admin chấm trạm mới trong Modal Tạo tuyến mới
+  const draftPinEtaPreview = useMemo(() => {
+    if (!draftPin) return null;
+    const pickupDrafts = draftStops.filter((s) => !s.isSchool);
+    const prev = pickupDrafts[pickupDrafts.length - 1];
+    if (!prev) {
+      return {
+        prevStopName: null,
+        distanceKm: 0,
+        minutes: 0,
+        suggestedTime: routeForm.startTime || '06:30',
+      };
+    }
+    const segKm =
+      haversineDistanceKm(
+        { lat: prev.lat, lng: prev.lng },
+        { lat: draftPin.lat, lng: draftPin.lng }
+      ) * 1.22;
+    const minutes = Math.max(
+      1,
+      Math.round((segKm / Math.max(10, planningSpeedKmh)) * 60)
+    );
+    const suggestedTime = addMinutesToHHmm(
+      prev.scheduledTime || routeForm.startTime || '06:30',
+      minutes
+    );
+    return {
+      prevStopName: prev.name,
+      distanceKm: Number(segKm.toFixed(2)),
+      minutes,
+      suggestedTime,
+    };
+  }, [draftPin, draftStops, routeForm.startTime, planningSpeedKmh]);
+
+  // Chuyển danh sách draftStops sang Route/Stop tạm để vẽ trực quan polyline lên bản đồ ngay khi chấm
+  const draftMapPreview = useMemo(() => {
+    const ordered = [
+      ...draftStops.filter((s) => !s.isSchool),
+      ...draftStops.filter((s) => s.isSchool),
+    ];
+    const previewStops: Stop[] = ordered.map((d, idx) => ({
+      id: d.tempId,
+      routeId: 'draft-route',
+      name: d.name,
+      address: d.address,
+      lat: d.lat,
+      lng: d.lng,
+      orderIndex: idx + 1,
+      scheduledTime: d.scheduledTime,
+      isSchool: d.isSchool,
+    }));
+    const previewRoutes: BusRoute[] =
+      ordered.length >= 2
+        ? [
+            {
+              id: 'draft-route',
+              code: routeForm.code || 'MỚI',
+              name: routeForm.name || 'Lộ trình đang thiết lập',
+              description: routeForm.description,
+              color: routeForm.color,
+              shift: routeForm.shift,
+              startTime: routeForm.startTime,
+              endTime: routeForm.endTime,
+              isActive: true,
+              waypoints: ordered.map((s) => ({ lat: s.lat, lng: s.lng })),
+            },
+          ]
+        : [];
+    return { previewStops, previewRoutes, ordered };
+  }, [draftStops, routeForm]);
+
+  // Ước lượng trực tiếp ngay khi Admin chấm tọa độ trạm mới trên bản đồ trong modal Sửa/Thêm trạm
   const draftStopEtaPreview = useMemo(() => {
     if (!selectedRoute || routeStops.length === 0) return null;
     const prevStop =
       routeStops
-        .filter((s) => s.id !== editingStop?.id && s.orderIndex < stopForm.orderIndex)
+        .filter(
+          (s) => s.id !== editingStop?.id && s.orderIndex < stopForm.orderIndex
+        )
         .sort((a, b) => b.orderIndex - a.orderIndex)[0] ??
       routeStops[routeStops.length - 1];
     if (!prevStop) return null;
@@ -157,24 +344,235 @@ export function RouteStopManagement() {
         { lat: prevStop.lat, lng: prevStop.lng },
         { lat: stopForm.lat, lng: stopForm.lng }
       ) * 1.22;
-    const minutes = Math.max(1, Math.round((segKm / Math.max(10, planningSpeedKmh)) * 60));
-    const suggestedTime = addMinutesToHHmm(prevStop.scheduledTime || selectedRoute.startTime, minutes);
+    const minutes = Math.max(
+      1,
+      Math.round((segKm / Math.max(10, planningSpeedKmh)) * 60)
+    );
+    const suggestedTime = addMinutesToHHmm(
+      prevStop.scheduledTime || selectedRoute.startTime,
+      minutes
+    );
     return {
       prevStopName: prevStop.name,
       distanceKm: Number(segKm.toFixed(2)),
       minutes,
       suggestedTime,
     };
-  }, [selectedRoute, routeStops, editingStop?.id, stopForm.orderIndex, stopForm.lat, stopForm.lng, planningSpeedKmh]);
+  }, [
+    selectedRoute,
+    routeStops,
+    editingStop?.id,
+    stopForm.orderIndex,
+    stopForm.lat,
+    stopForm.lng,
+    planningSpeedKmh,
+  ]);
+
+  // Chấm điểm trên bản đồ chính -> tự tra địa chỉ OpenStreetMap miễn phí
+  const handlePickOnMainMap = (pt: GeoPoint) => {
+    const initial: PendingPinInfo = {
+      lat: pt.lat,
+      lng: pt.lng,
+      name: `Điểm chấm (${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)})`,
+      address: `${pt.lat.toFixed(5)}, ${pt.lng.toFixed(5)}`,
+      resolving: true,
+    };
+    setMainPendingPin(initial);
+    void reverseGeocodePoint(pt.lat, pt.lng).then((geo) => {
+      setMainPendingPin((cur) => {
+        if (!cur || cur.lat !== pt.lat || cur.lng !== pt.lng) return cur;
+        return {
+          ...cur,
+          name: geo?.name ?? cur.name,
+          address: geo?.address ?? cur.address,
+          resolving: false,
+        };
+      });
+    });
+  };
+
+  // Chấm điểm trong Modal Tạo tuyến đường mới
+  const handlePickInCreateRouteModal = (pt: GeoPoint) => {
+    const initial: PendingPinInfo = {
+      lat: pt.lat,
+      lng: pt.lng,
+      name: `Điểm chấm (${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)})`,
+      address: `${pt.lat.toFixed(5)}, ${pt.lng.toFixed(5)}`,
+      resolving: true,
+    };
+    setDraftPin(initial);
+    void reverseGeocodePoint(pt.lat, pt.lng).then((geo) => {
+      setDraftPin((cur) => {
+        if (!cur || cur.lat !== pt.lat || cur.lng !== pt.lng) return cur;
+        return {
+          ...cur,
+          name: geo?.name ?? cur.name,
+          address: geo?.address ?? cur.address,
+          resolving: false,
+        };
+      });
+    });
+  };
+
+  const handleSearchInCreateModal = async () => {
+    if (!draftMapQuery.trim()) return;
+    setDraftSearching(true);
+    try {
+      const places = await searchPickupLocation(draftMapQuery, snapshot.stops);
+      if (places.length > 0) {
+        const top = places[0];
+        setDraftPin({
+          lat: top.lat,
+          lng: top.lng,
+          name: top.label.split(',')[0]?.trim() || top.label,
+          address: top.label,
+          resolving: false,
+        });
+      } else {
+        pushToast({
+          type: 'info',
+          title: 'Không tìm thấy tên đường này',
+          description:
+            'Admin có thể nhấp trực tiếp lên bản đồ OpenStreetMap để chọn tọa độ.',
+        });
+      }
+    } finally {
+      setDraftSearching(false);
+    }
+  };
+
+  const handleUseMyGpsInCreateModal = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      pushToast({
+        type: 'error',
+        title: 'Thiết bị không hỗ trợ định vị GPS',
+      });
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        handlePickInCreateRouteModal({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+        });
+      },
+      () => {
+        pushToast({
+          type: 'error',
+          title: 'Không đọc được vị trí GPS hiện tại',
+          description: 'Hãy cấp quyền Vị trí hoặc chấm trực tiếp trên bản đồ.',
+        });
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const commitDraftPin = (asDestination: boolean) => {
+    if (!draftPin) return;
+    const pickupCount = draftStops.filter((s) => !s.isSchool).length;
+    const suggestedTime =
+      draftPinEtaPreview?.suggestedTime ??
+      (asDestination ? routeForm.endTime : routeForm.startTime);
+
+    const newItem: DraftRouteStop = {
+      tempId: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name:
+        draftPin.name.trim() ||
+        (asDestination ? 'Điểm đích đến cuối tuyến' : `Trạm đón ${pickupCount + 1}`),
+      address:
+        draftPin.address.trim() ||
+        `${draftPin.lat.toFixed(5)}, ${draftPin.lng.toFixed(5)}`,
+      lat: draftPin.lat,
+      lng: draftPin.lng,
+      scheduledTime: suggestedTime,
+      isSchool: asDestination,
+    };
+
+    setDraftStops((prev) => {
+      if (asDestination) {
+        // Thay điểm đích cũ bằng điểm đích mới vừa chấm (mỗi tuyến có 1 điểm đích rõ ràng)
+        const withoutOldDest = prev.filter((s) => !s.isSchool);
+        return [...withoutOldDest, newItem];
+      }
+      const pickups = prev.filter((s) => !s.isSchool);
+      const dests = prev.filter((s) => s.isSchool);
+      return [...pickups, newItem, ...dests];
+    });
+
+    if (asDestination && suggestedTime) {
+      setRouteForm((prev) => ({ ...prev, endTime: suggestedTime }));
+    }
+    setDraftPin(null);
+  };
+
+  const addDefaultSchoolDestination = () => {
+    const destItem: DraftRouteStop = {
+      tempId: `draft-school-${Date.now()}`,
+      name: SCHOOL_INFO.name,
+      address: SCHOOL_INFO.address,
+      lat: SCHOOL_INFO.lat,
+      lng: SCHOOL_INFO.lng,
+      scheduledTime: routeForm.endTime || '07:20',
+      isSchool: true,
+    };
+    setDraftStops((prev) => [...prev.filter((s) => !s.isSchool), destItem]);
+  };
+
+  const applyRegisteredDriverToForm = (
+    driverId: string,
+    target: 'create' | 'assign'
+  ) => {
+    const acc = registeredDrivers.find((d) => d.id === driverId);
+    if (target === 'create') {
+      setSelectedRegDriverId(driverId);
+      if (acc) {
+        setNewBusDriverName(acc.displayName);
+        setNewBusDriverPhone(acc.phone);
+        setNewBusPlate(
+          acc.driverProfile?.proposedPlateNumber ||
+            `51B-${Math.floor(100 + Math.random() * 899)}.${Math.floor(10 + Math.random() * 89)}`
+        );
+        setNewBusCapacity(acc.driverProfile?.licenseClass === 'E' ? 29 : 16);
+        setNewBusName(
+          `Xe Sao Mai ${String(snapshot.buses.length + 1).padStart(2, '0')}`
+        );
+      }
+    } else {
+      setAssignRegDriverId(driverId);
+      if (acc) {
+        setAssignDriverName(acc.displayName);
+        setAssignDriverPhone(acc.phone);
+        setAssignPlate(
+          acc.driverProfile?.proposedPlateNumber ||
+            `51B-${Math.floor(100 + Math.random() * 899)}.${Math.floor(10 + Math.random() * 89)}`
+        );
+        setAssignCapacity(acc.driverProfile?.licenseClass === 'E' ? 29 : 16);
+      }
+    }
+  };
 
   const openCreateRoute = () => {
     setEditingRoute(null);
+    const nextCode = `T0${snapshot.routes.length + 1}`;
     setRouteForm({
       ...EMPTY_ROUTE_FORM,
-      code: `T0${snapshot.routes.length + 1}`,
+      code: nextCode,
       color: ROUTE_COLORS[snapshot.routes.length % ROUTE_COLORS.length],
     });
     setRouteErrors({});
+    setDraftStops([]);
+    setDraftPin(null);
+    setDraftMapQuery('');
+    setBusAssignMode('none');
+    setSelectedExistingBusId(snapshot.buses[0]?.id ?? '');
+    setSelectedRegDriverId('');
+    setNewBusPlate('');
+    setNewBusName(
+      `Xe Sao Mai ${String(snapshot.buses.length + 1).padStart(2, '0')}`
+    );
+    setNewBusDriverName('');
+    setNewBusDriverPhone('');
+    setNewBusCapacity(16);
     setRouteModalOpen(true);
   };
 
@@ -207,26 +605,196 @@ export function RouteStopManagement() {
       return;
     }
 
-    if (editingRoute) {
-      await updateRoute(editingRoute.id, parsed.data);
-    } else {
-      await createRoute(parsed.data);
+    if (!editingRoute && busAssignMode === 'new_bus_driver') {
+      if (!newBusPlate.trim() || !newBusDriverName.trim() || !newBusDriverPhone.trim()) {
+        pushToast({
+          type: 'error',
+          title: 'Thiếu thông tin xe / tài xế',
+          description:
+            'Vui lòng chọn Tài xế mới đăng ký hoặc nhập đầy đủ Biển số, Tên và SĐT tài xế.',
+        });
+        return;
+      }
     }
-    setRouteModalOpen(false);
+
+    setSavingRoute(true);
+    try {
+      if (editingRoute) {
+        await updateRoute(editingRoute.id, parsed.data);
+        setRouteModalOpen(false);
+        return;
+      }
+
+      // Chuẩn hóa thứ tự trạm đón trước -> điểm đích cuối cùng
+      const orderedDrafts = [
+        ...draftStops.filter((s) => !s.isSchool),
+        ...draftStops.filter((s) => s.isSchool),
+      ].map((d, idx) => ({
+        name: d.name,
+        address: d.address,
+        lat: d.lat,
+        lng: d.lng,
+        orderIndex: idx + 1,
+        scheduledTime: d.scheduledTime || parsed.data.startTime,
+        isSchool: d.isSchool,
+      }));
+
+      const createdRoute = await createRoute(parsed.data, {
+        initialStops: orderedDrafts.length > 0 ? orderedDrafts : undefined,
+      });
+      setSelectedRouteId(createdRoute.id);
+
+      // Gán xe buýt / tài xế mới đăng ký đi tuyến vừa tạo nếu Admin chọn
+      if (busAssignMode === 'existing_bus' && selectedExistingBusId) {
+        const bus = snapshot.buses.find((b) => b.id === selectedExistingBusId);
+        if (bus) {
+          await updateBus(bus.id, {
+            plateNumber: bus.plateNumber,
+            name: bus.name,
+            capacity: bus.capacity,
+            driverName: bus.driverName,
+            driverPhone: bus.driverPhone,
+            routeId: createdRoute.id,
+            status: bus.status,
+          });
+        }
+      } else if (busAssignMode === 'new_bus_driver') {
+        const createdBus = await createBus({
+          plateNumber: newBusPlate.trim().toUpperCase(),
+          name:
+            newBusName.trim() ||
+            `Xe Sao Mai ${String(snapshot.buses.length + 1).padStart(2, '0')}`,
+          capacity: Number(newBusCapacity) || 16,
+          driverName: newBusDriverName.trim(),
+          driverPhone: newBusDriverPhone.trim(),
+          routeId: createdRoute.id,
+          status: 'idle',
+        });
+
+        if (selectedRegDriverId) {
+          await accountService.approveAccount({
+            id: selectedRegDriverId,
+            reviewedBy: session?.displayName ?? 'Quản trị viên',
+            busId: createdBus.id,
+          });
+          pushToast({
+            type: 'success',
+            title: `Đã duyệt & gắn Tài xế ${createdBus.driverName}`,
+            description: `Mã phát GPS live: ${toLiveBusCode(createdBus.id)}. Tài xế có thể đăng nhập /driver chạy thực tế ngay!`,
+          });
+        }
+      }
+
+      setRouteModalOpen(false);
+    } finally {
+      setSavingRoute(false);
+    }
   };
 
-  const openCreateStop = () => {
+  const openAssignBusModal = () => {
+    if (!selectedRoute) return;
+    setAssignModeExisting(
+      registeredDrivers.length > 0 ? 'new_bus_driver' : 'existing_bus'
+    );
+    setAssignBusId(
+      snapshot.buses.find((b) => b.routeId !== selectedRoute.id)?.id ??
+        snapshot.buses[0]?.id ??
+        ''
+    );
+    if (registeredDrivers.length > 0) {
+      applyRegisteredDriverToForm(registeredDrivers[0].id, 'assign');
+    } else {
+      setAssignRegDriverId('');
+      setAssignPlate('');
+      setAssignDriverName('');
+      setAssignDriverPhone('');
+      setAssignCapacity(16);
+    }
+    setAssignModalOpen(true);
+  };
+
+  const handleAssignBusToSelectedRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedRoute) return;
+
+    setAssigningBus(true);
+    try {
+      if (assignModeExisting === 'existing_bus') {
+        const bus = snapshot.buses.find((b) => b.id === assignBusId);
+        if (!bus) return;
+        await updateBus(bus.id, {
+          plateNumber: bus.plateNumber,
+          name: bus.name,
+          capacity: bus.capacity,
+          driverName: bus.driverName,
+          driverPhone: bus.driverPhone,
+          routeId: selectedRoute.id,
+          status: bus.status,
+        });
+      } else {
+        if (
+          !assignPlate.trim() ||
+          !assignDriverName.trim() ||
+          !assignDriverPhone.trim()
+        ) {
+          pushToast({
+            type: 'error',
+            title: 'Thiếu thông tin xe buýt / tài xế',
+            description: 'Vui lòng nhập đầy đủ Biển số, Tên tài xế và SĐT.',
+          });
+          return;
+        }
+        const createdBus = await createBus({
+          plateNumber: assignPlate.trim().toUpperCase(),
+          name: `Xe Sao Mai ${String(snapshot.buses.length + 1).padStart(2, '0')}`,
+          capacity: Number(assignCapacity) || 16,
+          driverName: assignDriverName.trim(),
+          driverPhone: assignDriverPhone.trim(),
+          routeId: selectedRoute.id,
+          status: 'idle',
+        });
+        if (assignRegDriverId) {
+          await accountService.approveAccount({
+            id: assignRegDriverId,
+            reviewedBy: session?.displayName ?? 'Quản trị viên',
+            busId: createdBus.id,
+          });
+          pushToast({
+            type: 'success',
+            title: `Đã duyệt & phân công TX. ${createdBus.driverName}`,
+            description: `Xe ${createdBus.plateNumber} (${toLiveBusCode(createdBus.id)}) đã gắn vào tuyến ${selectedRoute.code}.`,
+          });
+        }
+      }
+      setAssignModalOpen(false);
+    } finally {
+      setAssigningBus(false);
+    }
+  };
+
+  const openCreateStop = (prefill?: {
+    lat: number;
+    lng: number;
+    name?: string;
+    address?: string;
+    scheduledTime?: string;
+    isSchool?: boolean;
+  }) => {
     if (!selectedRoute) return;
     setEditingStop(null);
+    const isDest = Boolean(prefill?.isSchool);
+    const nonSchoolCount = routeStops.filter((s) => !s.isSchool).length;
     setStopForm({
       routeId: selectedRoute.id,
-      name: '',
-      address: '',
-      lat: Number((SCHOOL_INFO.lat + 0.005).toFixed(6)),
-      lng: Number((SCHOOL_INFO.lng - 0.005).toFixed(6)),
-      orderIndex: routeStops.length + 1,
-      scheduledTime: '06:45',
-      isSchool: false,
+      name: prefill?.name ?? '',
+      address: prefill?.address ?? '',
+      lat: prefill?.lat ?? Number((SCHOOL_INFO.lat + 0.005).toFixed(6)),
+      lng: prefill?.lng ?? Number((SCHOOL_INFO.lng - 0.005).toFixed(6)),
+      orderIndex: isDest ? routeStops.length + 1 : nonSchoolCount + 1,
+      scheduledTime:
+        prefill?.scheduledTime ??
+        (isDest ? selectedRoute.endTime : '06:45'),
+      isSchool: isDest,
     });
     setStopErrors({});
     setStopModalOpen(true);
@@ -266,6 +834,7 @@ export function RouteStopManagement() {
     } else {
       await createStop(parsed.data);
     }
+    setMainPendingPin(null);
     setStopModalOpen(false);
   };
 
@@ -274,10 +843,11 @@ export function RouteStopManagement() {
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
           <h2 className="text-xl font-bold text-slate-900">
-            Quản lý tuyến đường & trạm dừng
+            Quản lý tuyến đường, trạm dừng &amp; điểm đích
           </h2>
           <p className="text-sm text-slate-500">
-            Thiết lập lộ trình đưa đón học sinh, thứ tự trạm và tọa độ GPS trực quan trên OpenStreetMap.
+            Chấm trực tiếp trên bản đồ OpenStreetMap để lưu Trạm đón hoặc Điểm
+            đích đến, đồng thời phân công xe buýt &amp; tài xế mới đăng ký.
           </p>
         </div>
         <button
@@ -291,7 +861,7 @@ export function RouteStopManagement() {
       </div>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        {/* Danh sách tuyến đường */}
+        {/* Cột trái: Danh sách tuyến đường */}
         <div className="space-y-3 xl:col-span-4">
           {snapshot.routes.map((route) => {
             const countStops = snapshot.stops.filter(
@@ -300,18 +870,25 @@ export function RouteStopManagement() {
             const countStudents = snapshot.students.filter(
               (s) => s.routeId === route.id
             ).length;
+            const assignedBuses = snapshot.buses.filter(
+              (b) => b.routeId === route.id
+            );
             const active = selectedRoute?.id === route.id;
 
             return (
               <div
                 key={route.id}
-                onClick={() => setSelectedRouteId(route.id)}
+                onClick={() => {
+                  setSelectedRouteId(route.id);
+                  setMainPendingPin(null);
+                }}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
                     setSelectedRouteId(route.id);
+                    setMainPendingPin(null);
                   }
                 }}
                 className={cn(
@@ -324,7 +901,7 @@ export function RouteStopManagement() {
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-xs font-extrabold text-white"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-extrabold text-white"
                       style={{ backgroundColor: route.color }}
                     >
                       {route.code}
@@ -369,7 +946,7 @@ export function RouteStopManagement() {
                     {route.description}
                   </p>
                 )}
-                <div className="mt-3 flex items-center gap-3 text-xs font-semibold text-slate-600">
+                <div className="mt-3 flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-600">
                   <span className="flex items-center gap-1">
                     <MapPin className="h-3.5 w-3.5 text-slate-400" />
                     {countStops} trạm
@@ -378,24 +955,237 @@ export function RouteStopManagement() {
                     <RouteIcon className="h-3.5 w-3.5 text-slate-400" />
                     {countStudents} học sinh
                   </span>
+                  <span className="flex items-center gap-1 text-emerald-700">
+                    <BusIcon className="h-3.5 w-3.5" />
+                    {assignedBuses.length} xe
+                  </span>
                 </div>
               </div>
             );
           })}
         </div>
 
-        {/* Chi tiết trạm dừng + bản đồ tuyến đang chọn */}
-        <div className="space-y-4 xl:col-span-8">
+        {/* Cột phải: Bản đồ chấm trực tiếp + Xe phụ trách + Danh sách trạm */}
+        <div className="min-w-0 space-y-4 xl:col-span-8">
           {selectedRoute ? (
             <>
-              <BusMap
-                buses={routeBuses}
-                routes={[selectedRoute]}
-                stops={routeStops}
-                students={snapshot.students}
-                heightClassName="h-[320px]"
-              />
+              {/* Bản đồ tuyến với chế độ chấm điểm trực tiếp */}
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs">
+                    <p className="font-extrabold text-slate-900">
+                      Bản đồ thiết lập lộ trình — {selectedRoute.code}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {mapQuickPickMode
+                        ? 'Nhấp trực tiếp vào bất kỳ vị trí nào trên bản đồ để chọn Lưu làm Trạm đón hoặc Điểm đích đến.'
+                        : 'Bật nút "Chấm bản đồ" để thêm trạm trực tiếp bằng chuột.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMapQuickPickMode((v) => !v);
+                      setMainPendingPin(null);
+                    }}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition',
+                      mapQuickPickMode
+                        ? 'border-violet-500 bg-violet-600 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    )}
+                  >
+                    <Crosshair className="h-3.5 w-3.5" />
+                    <span>
+                      {mapQuickPickMode
+                        ? 'Chấm bản đồ: ĐANG BẬT'
+                        : 'Bật chấm bản đồ'}
+                    </span>
+                  </button>
+                </div>
 
+                <BusMap
+                  buses={routeBuses}
+                  routes={[selectedRoute]}
+                  stops={routeStops}
+                  students={snapshot.students}
+                  pickMode={mapQuickPickMode}
+                  pickHintText="Nhấp vào bản đồ để chọn lưu làm Trạm đón hoặc Điểm đích đến"
+                  pickedPoint={
+                    mainPendingPin
+                      ? { lat: mainPendingPin.lat, lng: mainPendingPin.lng }
+                      : null
+                  }
+                  onPickCoordinate={handlePickOnMainMap}
+                  heightClassName="h-[340px]"
+                />
+
+                {/* Thanh lựa chọn trường hợp ngay sau khi Admin chấm 1 điểm trên bản đồ */}
+                {mainPendingPin && (
+                  <div className="mt-3 rounded-xl border-2 border-violet-300 bg-violet-50/80 p-3.5 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="flex items-center gap-1.5 font-extrabold text-violet-950">
+                          <MapPin className="h-4 w-4 shrink-0 text-violet-600" />
+                          <span>
+                            Đã chấm tọa độ:{' '}
+                            <code className="font-mono">
+                              {mainPendingPin.lat.toFixed(5)},{' '}
+                              {mainPendingPin.lng.toFixed(5)}
+                            </code>
+                          </span>
+                        </p>
+                        <p className="mt-1 text-slate-700">
+                          {mainPendingPin.resolving
+                            ? 'Đang tự tra tên đường từ OpenStreetMap...'
+                            : mainPendingPin.address}
+                        </p>
+                        {mainPinEtaPreview && (
+                          <p className="mt-1 text-[11px] font-semibold text-amber-900">
+                            Cách trạm trước ({mainPinEtaPreview.prevStopName}):{' '}
+                            <strong className="font-mono">
+                              {mainPinEtaPreview.distanceKm} km
+                            </strong>{' '}
+                            • Ước lượng ~{mainPinEtaPreview.minutes} phút → Giờ
+                            gợi ý{' '}
+                            <strong className="font-mono">
+                              {mainPinEtaPreview.suggestedTime}
+                            </strong>
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setMainPendingPin(null)}
+                        className="rounded-lg p-1 text-slate-500 hover:bg-white"
+                        aria-label="Đóng điểm chấm"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openCreateStop({
+                            lat: mainPendingPin.lat,
+                            lng: mainPendingPin.lng,
+                            name: mainPendingPin.name,
+                            address: mainPendingPin.address,
+                            scheduledTime: mainPinEtaPreview?.suggestedTime,
+                            isSchool: false,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-2xs hover:bg-amber-400"
+                      >
+                        <MapPin className="h-3.5 w-3.5" />
+                        <span>
+                          Lưu làm Trạm đón (#
+                          {routeStops.filter((s) => !s.isSchool).length + 1})
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openCreateStop({
+                            lat: mainPendingPin.lat,
+                            lng: mainPendingPin.lng,
+                            name: mainPendingPin.name,
+                            address: mainPendingPin.address,
+                            scheduledTime:
+                              mainPinEtaPreview?.suggestedTime ??
+                              selectedRoute.endTime,
+                            isSchool: true,
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-extrabold text-amber-400 shadow-2xs hover:bg-slate-800"
+                      >
+                        <Flag className="h-3.5 w-3.5" />
+                        <span>Đặt làm Điểm đích đến (Cuối tuyến)</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Thẻ Xe buýt & Tài xế phụ trách tuyến này */}
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BusIcon className="h-4 w-4 text-amber-600" />
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Xe buýt &amp; Tài xế chạy tuyến {selectedRoute.code} (
+                      {routeBuses.length})
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openAssignBusModal}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    <span>Gán xe / Tài xế mới đăng ký</span>
+                  </button>
+                </div>
+
+                {routeBuses.length > 0 ? (
+                  <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {routeBuses.map((b) => {
+                      const code = toLiveBusCode(b.id);
+                      return (
+                        <div
+                          key={b.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-400">
+                                {code}
+                              </span>
+                              <span className="font-mono font-extrabold text-slate-900">
+                                {b.plateNumber}
+                              </span>
+                            </div>
+                            <p className="mt-1 font-semibold text-slate-700">
+                              TX. {b.driverName} • {b.capacity} chỗ
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <QuickCallButton
+                              target={{
+                                name: `TX. ${b.driverName}`,
+                                phone: b.driverPhone,
+                                roleLabel: `Tài xế xe ${b.plateNumber}`,
+                                calleeRole: 'driver',
+                                busId: b.id,
+                              }}
+                              label="Gọi"
+                              showPhone={false}
+                              variant="subtle"
+                            />
+                            <Link
+                              href={`/track?bus=${encodeURIComponent(code)}`}
+                              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                            >
+                              <Radio className="h-3.5 w-3.5 text-rose-600" />
+                              <span>Live</span>
+                            </Link>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="mt-2.5 rounded-xl border border-dashed border-amber-300 bg-amber-50/50 px-3.5 py-2.5 text-xs text-amber-950">
+                    Tuyến <strong>{selectedRoute.code}</strong> chưa có xe buýt
+                    phụ trách. Bấm <strong>Gán xe / Tài xế mới đăng ký</strong>{' '}
+                    để gán xe ngay và chạy GPS thực tế trên điện thoại!
+                  </p>
+                )}
+              </div>
+
+              {/* Danh sách trạm dừng */}
               <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -403,7 +1193,7 @@ export function RouteStopManagement() {
                       Danh sách trạm dừng — {selectedRoute.name}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Tổng cộng {routeStops.length} điểm đón trả •{' '}
+                      Tổng cộng {routeStops.length} điểm dừng •{' '}
                       <strong className="text-slate-700">
                         {routeScheduleEstimate.totalDistanceKm} km
                       </strong>{' '}
@@ -416,11 +1206,11 @@ export function RouteStopManagement() {
                   </div>
                   <button
                     type="button"
-                    onClick={openCreateStop}
+                    onClick={() => openCreateStop()}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-amber-400"
                   >
                     <Plus className="h-4 w-4" />
-                    <span>Thêm trạm dừng</span>
+                    <span>Thêm trạm / điểm đích</span>
                   </button>
                 </div>
 
@@ -442,7 +1232,9 @@ export function RouteStopManagement() {
                       max={50}
                       step={1}
                       value={planningSpeedKmh}
-                      onChange={(e) => setPlanningSpeedKmh(Number(e.target.value))}
+                      onChange={(e) =>
+                        setPlanningSpeedKmh(Number(e.target.value))
+                      }
                       aria-label="Điều chỉnh tốc độ ước lượng thời gian giữa các trạm"
                       className="h-1.5 w-32 cursor-pointer accent-amber-500"
                     />
@@ -494,9 +1286,13 @@ export function RouteStopManagement() {
                               <span className="text-sm font-bold text-slate-900">
                                 {stop.name}
                               </span>
-                              {stop.isSchool && (
-                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                                  Điểm trường
+                              {stop.isSchool ? (
+                                <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-amber-400">
+                                  Điểm đích đến (Cuối tuyến)
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">
+                                  Trạm đón #{stop.orderIndex}
                                 </span>
                               )}
                             </div>
@@ -510,8 +1306,9 @@ export function RouteStopManagement() {
                               </span>
                               {est && est.segmentDistanceKm > 0 && (
                                 <span className="rounded-full bg-amber-100/80 px-2 py-0.5 font-mono font-bold text-amber-900">
-                                  +{est.segmentDistanceKm} km • ~{est.segmentMinutes}p
-                                  (tới lúc {est.suggestedTime})
+                                  +{est.segmentDistanceKm} km • ~
+                                  {est.segmentMinutes}p (tới lúc{' '}
+                                  {est.suggestedTime})
                                 </span>
                               )}
                               <span className="font-mono">
@@ -552,152 +1349,549 @@ export function RouteStopManagement() {
             </>
           ) : (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500">
-              Chưa có tuyến đường nào. Hãy nhấn &quot;Tạo tuyến mới&quot; để bắt đầu.
+              Chưa có tuyến đường nào. Hãy nhấn &quot;Tạo tuyến mới&quot; để bắt
+              đầu.
             </div>
           )}
         </div>
       </div>
 
-      {/* Modal tạo/sửa tuyến */}
+      {/* MODAL TẠO / SỬA TUYẾN ĐƯỜNG (CHẤM BẢN ĐỒ TRẠM + ĐIỂM ĐÍCH + GÁN XE & TÀI XẾ MỚI ĐĂNG KÝ) */}
       <Modal
         open={routeModalOpen}
         onClose={() => setRouteModalOpen(false)}
-        title={editingRoute ? 'Cập nhật tuyến đường' : 'Tạo tuyến đường mới'}
+        title={
+          editingRoute
+            ? 'Cập nhật tuyến đường'
+            : 'Tạo tuyến đường mới & Thiết lập bản đồ'
+        }
+        subtitle={
+          editingRoute
+            ? 'Chỉnh sửa thông tin hành trình, giờ chạy và màu tuyến.'
+            : 'Bước 1: Nhập thông tin tuyến • Bước 2: Chấm bản đồ lưu Trạm đón / Điểm đích • Bước 3: Gán xe buýt & tài xế.'
+        }
+        size={editingRoute ? 'md' : 'xl'}
       >
-        <form onSubmit={(e) => void handleSaveRoute(e)} className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Mã tuyến <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                value={routeForm.code}
-                onChange={(e) => {
-                  setRouteForm({ ...routeForm, code: e.target.value });
-                  setRouteErrors((p) => ({ ...p, code: '' }));
-                }}
-                placeholder="VD: T04"
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 font-mono text-sm uppercase outline-none focus:border-amber-500"
-              />
-              {routeErrors.code && (
-                <p className="mt-1 text-xs text-rose-600">{routeErrors.code}</p>
-              )}
-            </div>
-            <div className="sm:col-span-2">
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Tên tuyến đường <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                value={routeForm.name}
-                onChange={(e) => {
-                  setRouteForm({ ...routeForm, name: e.target.value });
-                  setRouteErrors((p) => ({ ...p, name: '' }));
-                }}
-                placeholder="VD: Tuyến 04: Thủ Đức – Quận 1"
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-amber-500"
-              />
-              {routeErrors.name && (
-                <p className="mt-1 text-xs text-rose-600">{routeErrors.name}</p>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-bold text-slate-700">
-              Mô tả lộ trình
-            </label>
-            <textarea
-              rows={2}
-              value={routeForm.description}
-              onChange={(e) =>
-                setRouteForm({ ...routeForm, description: e.target.value })
-              }
-              placeholder="Ghi chú các khu vực đi qua..."
-              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-amber-500"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Ca chạy
-              </label>
-              <select
-                value={routeForm.shift}
-                onChange={(e) =>
-                  setRouteForm({
-                    ...routeForm,
-                    shift: e.target.value as RouteShift,
-                  })
-                }
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-amber-500"
-              >
-                <option value="morning">Đón sáng</option>
-                <option value="afternoon">Trả chiều</option>
-              </select>
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Giờ xuất phát
-              </label>
-              <input
-                type="time"
-                value={routeForm.startTime}
-                onChange={(e) =>
-                  setRouteForm({ ...routeForm, startTime: e.target.value })
-                }
-                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-amber-500"
-              />
-              {routeErrors.startTime && (
-                <p className="mt-1 text-xs text-rose-600">
-                  {routeErrors.startTime}
-                </p>
-              )}
-            </div>
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Giờ đến trường
-              </label>
-              <input
-                type="time"
-                value={routeForm.endTime}
-                onChange={(e) =>
-                  setRouteForm({ ...routeForm, endTime: e.target.value })
-                }
-                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-amber-500"
-              />
-              {routeErrors.endTime && (
-                <p className="mt-1 text-xs text-rose-600">
-                  {routeErrors.endTime}
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-2 block text-xs font-bold text-slate-700">
-              Màu hiển thị trên bản đồ
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              {ROUTE_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setRouteForm({ ...routeForm, color: c })}
-                  className={cn(
-                    'h-8 w-8 rounded-full border-2 transition',
-                    routeForm.color === c
-                      ? 'scale-110 border-slate-900 ring-2 ring-amber-300'
-                      : 'border-white shadow-xs'
-                  )}
-                  style={{ backgroundColor: c }}
-                  aria-label={`Chọn màu ${c}`}
+        <form onSubmit={(e) => void handleSaveRoute(e)} className="space-y-5">
+          {/* Bước 1: Thông tin tuyến */}
+          <div className="space-y-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 p-4">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+              1. Thông tin tuyến đường
+            </p>
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Mã tuyến <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={routeForm.code}
+                  onChange={(e) => {
+                    setRouteForm({ ...routeForm, code: e.target.value });
+                    setRouteErrors((p) => ({ ...p, code: '' }));
+                  }}
+                  placeholder="VD: T04"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-sm uppercase outline-none focus:border-amber-500"
                 />
-              ))}
+                {routeErrors.code && (
+                  <p className="mt-1 text-xs text-rose-600">
+                    {routeErrors.code}
+                  </p>
+                )}
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Tên tuyến đường <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={routeForm.name}
+                  onChange={(e) => {
+                    setRouteForm({ ...routeForm, name: e.target.value });
+                    setRouteErrors((p) => ({ ...p, name: '' }));
+                  }}
+                  placeholder="VD: Tuyến 04: Thủ Đức – HUTECH – Quận 1"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-amber-500"
+                />
+                {routeErrors.name && (
+                  <p className="mt-1 text-xs text-rose-600">
+                    {routeErrors.name}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-bold text-slate-700">
+                Mô tả lộ trình
+              </label>
+              <textarea
+                rows={2}
+                value={routeForm.description}
+                onChange={(e) =>
+                  setRouteForm({ ...routeForm, description: e.target.value })
+                }
+                placeholder="Ghi chú các tuyến đường, khu dân cư xe đi qua..."
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Ca chạy
+                </label>
+                <select
+                  value={routeForm.shift}
+                  onChange={(e) =>
+                    setRouteForm({
+                      ...routeForm,
+                      shift: e.target.value as RouteShift,
+                    })
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold outline-none focus:border-amber-500"
+                >
+                  <option value="morning">Đón sáng</option>
+                  <option value="afternoon">Trả chiều</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Giờ xuất phát
+                </label>
+                <input
+                  type="time"
+                  value={routeForm.startTime}
+                  onChange={(e) =>
+                    setRouteForm({ ...routeForm, startTime: e.target.value })
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs outline-none focus:border-amber-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Giờ đến đích
+                </label>
+                <input
+                  type="time"
+                  value={routeForm.endTime}
+                  onChange={(e) =>
+                    setRouteForm({ ...routeForm, endTime: e.target.value })
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs outline-none focus:border-amber-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  Màu tuyến
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {ROUTE_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setRouteForm({ ...routeForm, color: c })}
+                      className={cn(
+                        'h-6 w-6 rounded-full border-2 transition',
+                        routeForm.color === c
+                          ? 'scale-110 border-slate-900 ring-2 ring-amber-300'
+                          : 'border-white shadow-xs'
+                      )}
+                      style={{ backgroundColor: c }}
+                      aria-label={`Chọn màu ${c}`}
+                    />
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
+
+          {/* Bước 2: Chấm trên bản đồ chọn Trạm đón hoặc Điểm đích đến (khi Tạo mới) */}
+          {!editingRoute && (
+            <div className="space-y-3 rounded-2xl border border-violet-200 bg-violet-50/30 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-violet-900">
+                    <MapPin className="h-4 w-4 text-violet-600" />
+                    <span>
+                      2. Chấm bản đồ chọn Trạm đón &amp; Điểm đích đến (
+                      {draftStops.length} điểm)
+                    </span>
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-600">
+                    Mỗi lần nhấp lên bản đồ, chọn lưu điểm đó làm{' '}
+                    <strong>Trạm đón</strong> hoặc{' '}
+                    <strong>Điểm đích đến cuối tuyến</strong>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={addDefaultSchoolDestination}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100"
+                >
+                  <School className="h-3.5 w-3.5 text-amber-600" />
+                  <span>Gắn đích: Trường Sao Mai</span>
+                </button>
+              </div>
+
+              {/* Ô tìm đường nhanh + GPS (không lồng form) */}
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={draftMapQuery}
+                    onChange={(e) => setDraftMapQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSearchInCreateModal();
+                      }
+                    }}
+                    placeholder="Tìm nhanh đường/địa danh TP.HCM (VD: Ngã tư Thủ Đức, HUTECH, Hàng Xanh)..."
+                    className="w-full rounded-xl border border-slate-200 bg-white py-2 pr-3 pl-9 text-xs outline-none focus:border-violet-500"
+                  />
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={draftSearching}
+                    onClick={() => void handleSearchInCreateModal()}
+                    className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    <Search className="h-3.5 w-3.5 text-amber-400" />
+                    <span>{draftSearching ? 'Đang tìm...' : 'Tìm'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleUseMyGpsInCreateModal}
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    <LocateFixed className="h-3.5 w-3.5 text-emerald-600" />
+                    <span>Vị trí tôi</span>
+                  </button>
+                </div>
+              </div>
+
+              <BusMap
+                buses={[]}
+                routes={draftMapPreview.previewRoutes}
+                stops={draftMapPreview.previewStops}
+                pickMode
+                pickHintText="Nhấp lên bản đồ để chấm Trạm đón hoặc Điểm đích đến"
+                pickedPoint={
+                  draftPin ? { lat: draftPin.lat, lng: draftPin.lng } : null
+                }
+                onPickCoordinate={handlePickInCreateRouteModal}
+                heightClassName="h-[260px]"
+              />
+
+              {/* Hộp lựa chọn 2 trường hợp ngay khi Admin vừa chấm trên bản đồ */}
+              {draftPin && (
+                <div className="rounded-xl border-2 border-violet-400 bg-white p-3 text-xs shadow-2xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex-1 space-y-2">
+                      <p className="font-extrabold text-violet-950">
+                        Vị trí vừa chấm ({draftPin.lat.toFixed(5)},{' '}
+                        {draftPin.lng.toFixed(5)}) — Chọn lưu vào trường hợp nào?
+                      </p>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={draftPin.name}
+                          onChange={(e) =>
+                            setDraftPin({ ...draftPin, name: e.target.value })
+                          }
+                          placeholder="Tên trạm / điểm đích..."
+                          className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold outline-none focus:border-violet-500"
+                        />
+                        <input
+                          type="text"
+                          value={draftPin.address}
+                          onChange={(e) =>
+                            setDraftPin({ ...draftPin, address: e.target.value })
+                          }
+                          placeholder="Địa chỉ chi tiết..."
+                          className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-violet-500"
+                        />
+                      </div>
+                      {draftPinEtaPreview?.prevStopName && (
+                        <p className="text-[11px] text-amber-800">
+                          Cách trạm trước ({draftPinEtaPreview.prevStopName}):{' '}
+                          <strong>{draftPinEtaPreview.distanceKm} km</strong> •
+                          ~{draftPinEtaPreview.minutes}p → Dự kiến{' '}
+                          <strong className="font-mono">
+                            {draftPinEtaPreview.suggestedTime}
+                          </strong>
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDraftPin(null)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                      aria-label="Hủy điểm vừa chấm"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => commitDraftPin(false)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-amber-400"
+                    >
+                      <MapPin className="h-3.5 w-3.5" />
+                      <span>
+                        + Lưu làm Trạm đón (#
+                        {draftStops.filter((s) => !s.isSchool).length + 1})
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => commitDraftPin(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-extrabold text-amber-400 hover:bg-slate-800"
+                    >
+                      <Flag className="h-3.5 w-3.5" />
+                      <span>Đặt làm Điểm đích đến (Cuối tuyến)</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Danh sách các điểm đã chấm cho tuyến mới */}
+              {draftMapPreview.ordered.length > 0 ? (
+                <div className="space-y-1.5">
+                  {draftMapPreview.ordered.map((st, idx) => (
+                    <div
+                      key={st.tempId}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={cn(
+                            'flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-extrabold text-white',
+                            st.isSchool ? 'bg-slate-900 text-amber-400' : ''
+                          )}
+                          style={
+                            st.isSchool
+                              ? undefined
+                              : { backgroundColor: routeForm.color }
+                          }
+                        >
+                          {st.isSchool ? '★' : idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate font-bold text-slate-900">
+                            {st.name}{' '}
+                            <span
+                              className={cn(
+                                'ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold',
+                                st.isSchool
+                                  ? 'bg-slate-900 text-amber-400'
+                                  : 'bg-blue-50 text-blue-700'
+                              )}
+                            >
+                              {st.isSchool ? 'Điểm đích' : 'Trạm đón'}
+                            </span>
+                          </p>
+                          <p className="truncate text-[11px] text-slate-500">
+                            {st.address} • Giờ: {st.scheduledTime}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftStops((prev) =>
+                            prev.filter((item) => item.tempId !== st.tempId)
+                          )
+                        }
+                        className="rounded-lg p-1 text-rose-500 hover:bg-rose-50"
+                        title="Xóa điểm này"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] italic text-slate-500">
+                  Chưa chấm trạm nào. Nếu để trống, hệ thống sẽ tạo sẵn điểm đích
+                  mặc định là {SCHOOL_INFO.name} (bạn vẫn có thể chấm thêm trạm
+                  sau).
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Bước 3: Gán xe buýt & Tài xế mới đăng ký đi tuyến này (khi Tạo mới) */}
+          {!editingRoute && (
+            <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4">
+              <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-900">
+                <BusIcon className="h-4 w-4 text-emerald-600" />
+                <span>3. Gán xe buýt &amp; Tài xế chạy tuyến mới này</span>
+              </p>
+
+              <div className="grid grid-cols-1 gap-1.5 rounded-xl bg-white p-1 ring-1 ring-slate-200 sm:grid-cols-3 text-xs font-bold">
+                {(
+                  [
+                    { id: 'none', label: 'Chưa gán xe ngay' },
+                    { id: 'existing_bus', label: 'Gán xe buýt có sẵn' },
+                    {
+                      id: 'new_bus_driver',
+                      label: `Thêm xe & Tài xế mới (${registeredDrivers.length})`,
+                    },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setBusAssignMode(opt.id);
+                      if (
+                        opt.id === 'new_bus_driver' &&
+                        !selectedRegDriverId &&
+                        registeredDrivers.length > 0
+                      ) {
+                        applyRegisteredDriverToForm(
+                          registeredDrivers[0].id,
+                          'create'
+                        );
+                      }
+                    }}
+                    className={cn(
+                      'rounded-lg px-2.5 py-2 transition',
+                      busAssignMode === opt.id
+                        ? 'bg-slate-900 text-amber-400 shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {busAssignMode === 'existing_bus' && (
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Chọn xe buýt hiện có để điều sang tuyến này
+                  </label>
+                  <select
+                    value={selectedExistingBusId}
+                    onChange={(e) => setSelectedExistingBusId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none focus:border-emerald-500"
+                  >
+                    {snapshot.buses.map((b: Bus) => (
+                      <option key={b.id} value={b.id}>
+                        [{toLiveBusCode(b.id)}] {b.plateNumber} — TX.{' '}
+                        {b.driverName} ({formatPhone(b.driverPhone)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {busAssignMode === 'new_bus_driver' && (
+                <div className="space-y-3">
+                  {registeredDrivers.length > 0 && (
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-emerald-900">
+                        Chọn nhanh từ hồ sơ Tài xế mới đăng ký
+                      </label>
+                      <select
+                        value={selectedRegDriverId}
+                        onChange={(e) =>
+                          applyRegisteredDriverToForm(e.target.value, 'create')
+                        }
+                        className="w-full rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 outline-none focus:border-emerald-500"
+                      >
+                        <option value="">
+                          — Nhập thủ công tài xế / xe mới —
+                        </option>
+                        {registeredDrivers.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.displayName} ({acc.email}) •{' '}
+                            {acc.driverProfile?.proposedPlateNumber ||
+                              'Chưa nhập biển số'}{' '}
+                            [{acc.status === 'pending' ? 'Chờ duyệt' : 'Đã duyệt'}]
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Biển số xe <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={newBusPlate}
+                        onChange={(e) => setNewBusPlate(e.target.value)}
+                        placeholder="VD: 51B-779.20"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs uppercase outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Sức chứa (chỗ)
+                      </label>
+                      <input
+                        type="number"
+                        min={7}
+                        max={60}
+                        value={newBusCapacity}
+                        onChange={(e) =>
+                          setNewBusCapacity(Number(e.target.value))
+                        }
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Họ tên Tài xế <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={newBusDriverName}
+                        onChange={(e) => setNewBusDriverName(e.target.value)}
+                        placeholder="VD: Võ Thành Đạt"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        Số điện thoại Tài xế{' '}
+                        <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="tel"
+                        value={newBusDriverPhone}
+                        onChange={(e) => setNewBusDriverPhone(e.target.value)}
+                        placeholder="VD: 0907554411"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
+
+                  {selectedRegDriverId && (
+                    <p className="flex items-center gap-1.5 rounded-xl bg-emerald-100/80 px-3 py-2 text-[11.5px] font-semibold text-emerald-900">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                      <span>
+                        Hệ thống sẽ tự động kích hoạt tài khoản Tài xế này, cấp
+                        xe buýt mới (mã BUS riêng không trùng) và gắn chạy tuyến{' '}
+                        <strong>{routeForm.code || 'mới'}</strong> để bạn mở
+                        điện thoại test GPS thực tế ngay!
+                      </span>
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
             <button
@@ -709,32 +1903,236 @@ export function RouteStopManagement() {
             </button>
             <button
               type="submit"
-              className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+              disabled={savingRoute}
+              className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-60"
             >
-              {editingRoute ? 'Cập nhật tuyến' : 'Tạo tuyến đường'}
+              {savingRoute
+                ? 'Đang lưu...'
+                : editingRoute
+                  ? 'Cập nhật tuyến'
+                  : 'Tạo tuyến đường'}
             </button>
           </div>
         </form>
       </Modal>
 
-      {/* Modal thêm/sửa trạm dừng có chọn tọa độ trực tiếp trên bản đồ */}
+      {/* MODAL GÁN NHANH XE BUÝT / TÀI XẾ MỚI ĐĂNG KÝ CHO TUYẾN ĐANG XEM */}
+      <Modal
+        open={assignModalOpen}
+        onClose={() => setAssignModalOpen(false)}
+        title={`Gán xe buýt & Tài xế — ${selectedRoute?.code ?? ''}`}
+        subtitle="Điều chuyển xe sẵn có hoặc tạo xe mới từ hồ sơ Tài xế mới đăng ký để chạy tuyến này."
+        size="md"
+      >
+        <form
+          onSubmit={(e) => void handleAssignBusToSelectedRoute(e)}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setAssignModeExisting('new_bus_driver')}
+              className={cn(
+                'rounded-lg py-2 transition',
+                assignModeExisting === 'new_bus_driver'
+                  ? 'bg-slate-900 text-amber-400 shadow-2xs'
+                  : 'text-slate-600'
+              )}
+            >
+              Tài xế mới đăng ký / Xe mới
+            </button>
+            <button
+              type="button"
+              onClick={() => setAssignModeExisting('existing_bus')}
+              className={cn(
+                'rounded-lg py-2 transition',
+                assignModeExisting === 'existing_bus'
+                  ? 'bg-slate-900 text-amber-400 shadow-2xs'
+                  : 'text-slate-600'
+              )}
+            >
+              Điều xe có sẵn
+            </button>
+          </div>
+
+          {assignModeExisting === 'existing_bus' ? (
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                Chọn xe buýt trong đội xe
+              </label>
+              <select
+                value={assignBusId}
+                onChange={(e) => setAssignBusId(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold outline-none focus:border-amber-500"
+              >
+                {snapshot.buses.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    [{toLiveBusCode(b.id)}] {b.plateNumber} — TX. {b.driverName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {registeredDrivers.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-emerald-900">
+                    Chọn hồ sơ Tài xế mới đăng ký
+                  </label>
+                  <select
+                    value={assignRegDriverId}
+                    onChange={(e) =>
+                      applyRegisteredDriverToForm(e.target.value, 'assign')
+                    }
+                    className="w-full rounded-xl border border-emerald-300 bg-emerald-50/40 px-3 py-2 text-xs font-bold outline-none focus:border-emerald-500"
+                  >
+                    <option value="">— Nhập thủ công tài xế mới —</option>
+                    {registeredDrivers.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.displayName} ({acc.email}) •{' '}
+                        {acc.driverProfile?.proposedPlateNumber || 'Chưa có BS'}{' '}
+                        [{acc.status === 'pending' ? 'Chờ duyệt' : 'Đã duyệt'}]
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Biển số xe <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={assignPlate}
+                    onChange={(e) => setAssignPlate(e.target.value)}
+                    placeholder="VD: 51B-779.20"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs uppercase outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Sức chứa (chỗ)
+                  </label>
+                  <input
+                    type="number"
+                    min={7}
+                    max={60}
+                    value={assignCapacity}
+                    onChange={(e) => setAssignCapacity(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    Tên tài xế <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={assignDriverName}
+                    onChange={(e) => setAssignDriverName(e.target.value)}
+                    placeholder="VD: Võ Thành Đạt"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    SĐT tài xế <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="tel"
+                    value={assignDriverPhone}
+                    onChange={(e) => setAssignDriverPhone(e.target.value)}
+                    placeholder="VD: 0907554411"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              onClick={() => setAssignModalOpen(false)}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              disabled={assigningBus}
+              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60"
+            >
+              {assigningBus ? 'Đang gán...' : 'Xác nhận gán xe vào tuyến'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal thêm/sửa trạm dừng có chọn tọa độ trực tiếp trên bản đồ & chọn loại Trạm đón / Điểm đích */}
       <Modal
         open={stopModalOpen}
         onClose={() => setStopModalOpen(false)}
-        title={editingStop ? 'Cập nhật trạm dừng' : 'Thêm trạm dừng mới'}
-        subtitle="Nhấp trực tiếp lên bản đồ bên dưới để chọn nhanh tọa độ vĩ độ/kinh độ."
+        title={
+          editingStop
+            ? 'Cập nhật trạm dừng'
+            : stopForm.isSchool
+              ? 'Thiết lập Điểm đích đến (Cuối tuyến)'
+              : 'Thêm trạm đón mới'
+        }
+        subtitle="Nhấp trực tiếp lên bản đồ bên dưới để chấm tọa độ — hệ thống tự gợi ý địa chỉ và giờ đến."
         size="lg"
       >
         <form onSubmit={(e) => void handleSaveStop(e)} className="space-y-4">
+          {/* Chọn rõ 2 trường hợp: Trạm đón hay Điểm đích đến */}
+          <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setStopForm((prev) => ({ ...prev, isSchool: false }))}
+              className={cn(
+                'flex items-center justify-center gap-1.5 rounded-lg py-2 transition',
+                !stopForm.isSchool
+                  ? 'bg-amber-500 text-slate-950 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              <MapPin className="h-3.5 w-3.5" />
+              <span>Trạm đón / trả học sinh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStopForm((prev) => ({ ...prev, isSchool: true }))}
+              className={cn(
+                'flex items-center justify-center gap-1.5 rounded-lg py-2 transition',
+                stopForm.isSchool
+                  ? 'bg-slate-900 text-amber-400 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              <Flag className="h-3.5 w-3.5" />
+              <span>Điểm đích đến (Trường / Cuối tuyến)</span>
+            </button>
+          </div>
+
           <BusMap
             buses={[]}
             routes={selectedRoute ? [selectedRoute] : []}
             stops={routeStops}
             pickMode
             pickedPoint={{ lat: stopForm.lat, lng: stopForm.lng }}
-            onPickCoordinate={(pt) =>
-              setStopForm((prev) => ({ ...prev, lat: pt.lat, lng: pt.lng }))
-            }
+            onPickCoordinate={(pt) => {
+              setStopForm((prev) => ({ ...prev, lat: pt.lat, lng: pt.lng }));
+              void reverseGeocodePoint(pt.lat, pt.lng).then((geo) => {
+                if (!geo) return;
+                setStopForm((prev) => ({
+                  ...prev,
+                  name: prev.name.trim() ? prev.name : geo.name,
+                  address: prev.address.trim() ? prev.address : geo.address,
+                }));
+              });
+            }}
             heightClassName="h-[240px]"
           />
 
@@ -771,7 +2169,8 @@ export function RouteStopManagement() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Tên trạm dừng <span className="text-rose-500">*</span>
+                {stopForm.isSchool ? 'Tên điểm đích đến' : 'Tên trạm dừng'}{' '}
+                <span className="text-rose-500">*</span>
               </label>
               <input
                 type="text"
@@ -780,7 +2179,11 @@ export function RouteStopManagement() {
                   setStopForm({ ...stopForm, name: e.target.value });
                   setStopErrors((p) => ({ ...p, name: '' }));
                 }}
-                placeholder="VD: Ngã tư Thủ Đức"
+                placeholder={
+                  stopForm.isSchool
+                    ? 'VD: Trường Đại học HUTECH / Trường Sao Mai'
+                    : 'VD: Ngã tư Thủ Đức'
+                }
                 className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-amber-500"
               />
               {stopErrors.name && (
@@ -799,7 +2202,7 @@ export function RouteStopManagement() {
                   setStopForm({ ...stopForm, address: e.target.value });
                   setStopErrors((p) => ({ ...p, address: '' }));
                 }}
-                placeholder="VD: 120 Võ Văn Ngân, TP. Thủ Đức"
+                placeholder="VD: 475A Điện Biên Phủ, P.25, Bình Thạnh"
                 className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-amber-500"
               />
               {stopErrors.address && (
@@ -871,18 +2274,6 @@ export function RouteStopManagement() {
             </div>
           </div>
 
-          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={Boolean(stopForm.isSchool)}
-              onChange={(e) =>
-                setStopForm({ ...stopForm, isSchool: e.target.checked })
-              }
-              className="h-4 w-4 rounded border-slate-300 text-amber-500 focus:ring-amber-400"
-            />
-            <span>Đánh dấu đây là điểm trường học (điểm đến cuối tuyến)</span>
-          </label>
-
           <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
             <button
               type="button"
@@ -895,7 +2286,11 @@ export function RouteStopManagement() {
               type="submit"
               className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
             >
-              {editingStop ? 'Lưu trạm dừng' : 'Thêm trạm dừng'}
+              {editingStop
+                ? 'Lưu thay đổi'
+                : stopForm.isSchool
+                  ? 'Lưu Điểm đích đến'
+                  : 'Thêm trạm đón'}
             </button>
           </div>
         </form>

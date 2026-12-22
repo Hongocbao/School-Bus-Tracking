@@ -21,13 +21,15 @@ const HISTORY_STORAGE_PREFIX = 'school_bus_gps_history_';
 const LIVE_BROADCAST_CHANNEL = 'school_bus_live_gps_channel_v1';
 const MAX_LOCAL_TRAIL_POINTS = 400;
 
-/** Chuyển ID nội bộ (bus-01) -> mã chuẩn Skill (BUS-01) */
+/** Chuyển ID nội bộ (bus-01) -> mã chuẩn Skill (BUS-01), tránh trùng mã với ID ngẫu nhiên */
 export function toLiveBusCode(busIdOrCode: string): string {
   const clean = busIdOrCode.trim().toUpperCase();
-  if (/^BUS-\d+$/i.test(clean)) return clean;
-  const match = clean.match(/(\d+)$/);
-  if (match) {
-    return `BUS-${match[1].padStart(2, '0')}`;
+  const strict = clean.match(/^BUS[-_]?(\d+)$/);
+  if (strict) {
+    return `BUS-${strict[1].padStart(2, '0')}`;
+  }
+  if (/^\d+$/.test(clean)) {
+    return `BUS-${clean.padStart(2, '0')}`;
   }
   return clean.replace(/[^A-Z0-9_-]/g, '-');
 }

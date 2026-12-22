@@ -27,6 +27,7 @@ import {
   SupportTicketTarget,
 } from '@/types';
 import { cn, formatPhone, formatRelativeMinutes } from '@/lib/utils';
+import { QuickCallButton } from '@/components/call/QuickCallButton';
 
 interface ContactSupportPanelProps {
   mode: 'parent' | 'driver' | 'guest';
@@ -241,24 +242,42 @@ export function ContactSupportPanel({
         )}
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <a
-            href={`tel:${SCHOOL_INFO.hotline.replace(/\s+/g, '')}`}
-            className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-slate-900 px-3.5 py-2.5 text-xs font-extrabold text-white transition hover:bg-slate-800"
-          >
-            <ShieldCheck className="h-4 w-4 text-amber-400" />
-            <span>Hotline Điều hành ({SCHOOL_INFO.hotline})</span>
-          </a>
+          <QuickCallButton
+            target={{
+              name: 'Văn phòng Điều hành (Admin)',
+              phone: SCHOOL_INFO.hotline,
+              roleLabel: 'Hotline hỗ trợ & điều phối trường học',
+              calleeRole: 'admin',
+              busId: bus?.id ?? null,
+              smsBody:
+                mode === 'parent' && student
+                  ? `Phụ huynh bé ${student.fullName} (${student.grade}) cần liên hệ Văn phòng điều hành.`
+                  : 'Xin chào Văn phòng điều hành Sao Mai Bus, tôi cần hỗ trợ tư vấn tuyến xe.',
+            }}
+            label="Hotline Điều hành"
+            variant="dark"
+            className="w-full"
+          />
 
           {mode === 'parent' && bus && (
-            <a
-              href={`tel:${bus.driverPhone}`}
-              className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-extrabold text-white transition hover:bg-emerald-700"
-            >
-              <Phone className="h-4 w-4" />
-              <span>
-                Gọi TX. {bus.driverName} ({formatPhone(bus.driverPhone)})
-              </span>
-            </a>
+            <QuickCallButton
+              target={{
+                name: `TX. ${bus.driverName}`,
+                phone: bus.driverPhone,
+                roleLabel: `Tài xế xe ${bus.plateNumber}`,
+                calleeRole: 'driver',
+                busId: bus.id,
+                smsBody: student
+                  ? `Chào tài xế ${bus.driverName}, phụ huynh bé ${student.fullName} liên hệ về chuyến xe ${bus.plateNumber}.`
+                  : undefined,
+                safetyWarning: busIsMoving
+                  ? `Xe ${bus.plateNumber} hiện đang di chuyển. Nếu không quá khẩn cấp, anh/chị ưu tiên nhắn tin để đảm bảo an toàn cho tài xế.`
+                  : undefined,
+              }}
+              label={`Gọi TX. ${bus.driverName}`}
+              variant="primary"
+              className="w-full"
+            />
           )}
         </div>
       </div>
