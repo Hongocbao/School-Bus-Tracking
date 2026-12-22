@@ -82,6 +82,7 @@ export function LoginPortal() {
 
   const [selectedRole, setSelectedRole] = useState<UserRole>(initialRole);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [registerRole, setRegisterRole] = useState<'parent' | 'driver'>('parent');
   const [identifier, setIdentifier] = useState<string>(
     () => findDemoAccountByRole(initialRole).email
   );
@@ -231,7 +232,10 @@ export function LoginPortal() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAuthMode('register')}
+                  onClick={() => {
+                    setRegisterRole('parent');
+                    setAuthMode('register');
+                  }}
                   className={cn(
                     'inline-flex items-center gap-1 rounded-lg px-3 py-1.5 transition',
                     authMode === 'register'
@@ -254,7 +258,7 @@ export function LoginPortal() {
                   Điền đầy đủ hồ sơ thông tin để Quản trị viên nhà trường xác minh và kích hoạt tài khoản.
                 </p>
                 <RegisterAccountForm
-                  defaultRole={selectedRole === 'driver' ? 'driver' : 'parent'}
+                  defaultRole={registerRole}
                   onBackToLogin={(prefillEmail) => {
                     setAuthMode('login');
                     if (prefillEmail) {
@@ -402,15 +406,31 @@ export function LoginPortal() {
                     <ArrowRight className="h-4 w-4 text-amber-400" />
                   </button>
 
-                  {/* Nút mở đăng ký Phụ huynh / Tài xế nổi bật */}
-                  <button
-                    type="button"
-                    onClick={() => setAuthMode('register')}
-                    className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs font-extrabold text-emerald-800 transition hover:bg-emerald-100/80"
-                  >
-                    <UserPlus className="h-4 w-4 text-emerald-600" />
-                    <span>Chưa có tài khoản? Đăng ký Phụ huynh / Tài xế ngay</span>
-                  </button>
+                  {/* 2 nút đăng ký riêng rõ ràng cho Phụ huynh & Tài xế */}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRegisterRole('parent');
+                        setAuthMode('register');
+                      }}
+                      className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs font-extrabold text-emerald-800 transition hover:bg-emerald-100/80"
+                    >
+                      <UserPlus className="h-4 w-4 text-emerald-600" />
+                      <span>Đăng ký Phụ huynh</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRegisterRole('driver');
+                        setAuthMode('register');
+                      }}
+                      className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-xs font-extrabold text-amber-900 transition hover:bg-amber-100/80"
+                    >
+                      <UserPlus className="h-4 w-4 text-amber-600" />
+                      <span>Đăng ký Tài xế</span>
+                    </button>
+                  </div>
                 </form>
               </div>
             )}

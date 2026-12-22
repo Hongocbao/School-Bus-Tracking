@@ -143,9 +143,13 @@ export function AccountApprovalManagement() {
       return;
     }
 
-    const createNew = Boolean(
-      createNewBusFlags[acc.id] && acc.driverProfile?.proposedPlateNumber
-    );
+    const defaultCreateNew = Boolean(acc.driverProfile?.proposedPlateNumber);
+    const createNew =
+      createNewBusFlags[acc.id] !== undefined
+        ? Boolean(
+            createNewBusFlags[acc.id] && acc.driverProfile?.proposedPlateNumber
+          )
+        : defaultCreateNew;
     const busId =
       busAssignments[acc.id] ?? acc.busId ?? snapshot.buses[0]?.id;
 
@@ -577,46 +581,59 @@ export function AccountApprovalManagement() {
 
                         {acc.status === 'pending' ? (
                           <div className="space-y-2">
-                            <select
-                              disabled={Boolean(createNewBusFlags[acc.id])}
-                              value={chosenBusId}
-                              onChange={(e) =>
-                                setBusAssignments((p) => ({
-                                  ...p,
-                                  [acc.id]: e.target.value,
-                                }))
-                              }
-                              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 disabled:opacity-50"
-                            >
-                              {snapshot.buses.map((b) => (
-                                <option key={b.id} value={b.id}>
-                                  {b.plateNumber} — {b.name} (Hiện tại: TX.{' '}
-                                  {b.driverName})
-                                </option>
-                              ))}
-                            </select>
+                            {(() => {
+                              const willCreateNew =
+                                createNewBusFlags[acc.id] !== undefined
+                                  ? Boolean(createNewBusFlags[acc.id])
+                                  : Boolean(
+                                      acc.driverProfile?.proposedPlateNumber
+                                    );
+                              return (
+                                <>
+                                  <select
+                                    disabled={willCreateNew}
+                                    value={chosenBusId}
+                                    onChange={(e) =>
+                                      setBusAssignments((p) => ({
+                                        ...p,
+                                        [acc.id]: e.target.value,
+                                      }))
+                                    }
+                                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 disabled:opacity-50"
+                                  >
+                                    {snapshot.buses.map((b) => (
+                                      <option key={b.id} value={b.id}>
+                                        {b.plateNumber} — {b.name} (Hiện tại: TX.{' '}
+                                        {b.driverName})
+                                      </option>
+                                    ))}
+                                  </select>
 
-                            {acc.driverProfile.proposedPlateNumber && (
-                              <label className="flex items-center gap-2 text-[11.5px] font-semibold text-slate-700">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(createNewBusFlags[acc.id])}
-                                  onChange={(e) =>
-                                    setCreateNewBusFlags((p) => ({
-                                      ...p,
-                                      [acc.id]: e.target.checked,
-                                    }))
-                                  }
-                                  className="h-4 w-4 rounded border-slate-300 text-amber-500"
-                                />
-                                <span>
-                                  Tạo xe buýt mới theo biển số{' '}
-                                  <strong className="font-mono">
-                                    {acc.driverProfile.proposedPlateNumber}
-                                  </strong>
-                                </span>
-                              </label>
-                            )}
+                                  {acc.driverProfile?.proposedPlateNumber && (
+                                    <label className="flex items-center gap-2 text-[11.5px] font-semibold text-slate-700">
+                                      <input
+                                        type="checkbox"
+                                        checked={willCreateNew}
+                                        onChange={(e) =>
+                                          setCreateNewBusFlags((p) => ({
+                                            ...p,
+                                            [acc.id]: e.target.checked,
+                                          }))
+                                        }
+                                        className="h-4 w-4 rounded border-slate-300 text-amber-500"
+                                      />
+                                      <span>
+                                        Tạo xe buýt mới theo biển số{' '}
+                                        <strong className="font-mono">
+                                          {acc.driverProfile.proposedPlateNumber}
+                                        </strong>{' '}
+                                        (không ghi đè xe hiện có)
+                                      </span>
+                                    </label>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </div>
                         ) : (
                           <p className="rounded-xl bg-white px-3 py-2 font-semibold text-slate-700 ring-1 ring-slate-200">

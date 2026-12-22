@@ -44,6 +44,10 @@ export function RegisterAccountForm({
 }: RegisterAccountFormProps) {
   const { snapshot, pushToast } = useTracking();
   const [role, setRole] = useState<'parent' | 'driver'>(defaultRole);
+
+  useEffect(() => {
+    setRole(defaultRole);
+  }, [defaultRole]);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
