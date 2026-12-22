@@ -19,6 +19,9 @@
   ],
   "workers_dev": true,
   "preview_urls": true,
+  "placement": {
+    "region": "gcp:asia-southeast1"
+  },
   "observability": {
     "enabled": true,
     "traces": {
