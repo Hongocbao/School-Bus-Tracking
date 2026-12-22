@@ -79,7 +79,13 @@ Toàn bộ người dùng chỉ cần truy cập **một đường dẫn duy nh�
 
 ---
 
-### 5. ✨ Trợ lý AI Hướng Dẫn Màn Hình kiểu Google Gemini (`POST /api/ai-guide`)
+### 5. 🕒 Lịch sử hành trình & Phát lại tuyến xe (`/history` & Tab trong `/admin`)
+- **Tự động lưu lại tuyến đường sau khi chạy:** Mỗi khi Tài xế bấm **Kết thúc chuyến** (hoặc hoàn thành 1 vòng mô phỏng / bấm **Lưu chuyến**), hệ thống tự động lưu toàn bộ chuỗi tọa độ GPS đã đi, tổng quãng đường (`km`), tốc độ trung bình/tối đa (`km/h`), giờ thực tế đi qua từng trạm và số học sinh đã trả vào **Firebase Realtime Database (`tripRecords/{tripId}`)** + `localStorage`.
+- **Phát lại hành trình trên OpenStreetMap (Playback Replay):** Hỗ trợ thanh tua thời gian (scrubber), nút Phát/Tạm dừng, tốc độ tua `1x / 2x / 5x / 10x`, bảng đối chiếu giờ dự kiến vs giờ thực tế qua từng trạm, và nút **Xuất báo cáo CSV**.
+- **Thiết lập trạm trên bản đồ & Ước lượng ETA theo tốc độ đo:** Cho phép ghim nhiều trạm trực tiếp trên bản đồ (`/track` và `/admin`), tự tính khoảng cách & giờ dự kiến đến từng trạm theo tốc độ đo GPS thực tế (kèm thanh trượt tốc độ dự tính khi xe chưa khởi hành).
+- **Trang tải App về điện thoại & máy tính (`/install`):** Đường dẫn riêng (`https://bus.hutechvn.workers.dev/install`) hỗ trợ cài đặt PWA 1 chạm, hướng dẫn trực quan cho Android, iPhone (iOS Safari) và Windows/macOS, kèm mã QR tải app động.
+
+### 6. ✨ Trợ lý AI Hướng Dẫn Màn Hình kiểu Google Gemini (`POST /api/ai-guide`)
 - **Giao diện Side-Panel hiện đại:** Nút nổi **`Hỏi AI hướng dẫn`** góc phải dưới trên mọi trang (`/login`, `/driver`, `/parent`, `/admin`, `/track`), trượt bên phải trên máy tính (`410px`) và gọn dạng bottom-sheet trên điện thoại (`390x844`).
 - **Chia sẻ ngữ cảnh phân quyền chặt chẽ:** Chip **`Đang chia sẻ: <trang hiện tại>`** kèm nút tắt/bật; tự động lọc dữ liệu theo đúng vai trò (Phụ huynh chỉ thấy con & xe của mình, không lộ dữ liệu học sinh khác hay quyền Admin).
 - **Chụp màn hình & tải ảnh lỗi (Gemini Vision):** Nút **`+`** cho phép chụp trực tiếp màn hình hiện tại (tự loại trừ khung chat & nén `<= 1280px`) hoặc tải ảnh lỗi lên để AI xem và hướng dẫn từng bước bằng Markdown tiếng Việt.

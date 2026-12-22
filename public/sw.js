@@ -1,5 +1,5 @@
-const CACHE_NAME = 'saomai-bus-pwa-v3';
-const STATIC_ASSETS = ['/', '/login', '/track', '/admin', '/driver', '/parent', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
+const CACHE_NAME = 'saomai-bus-pwa-v4';
+const STATIC_ASSETS = ['/', '/login', '/track', '/history', '/install', '/admin', '/driver', '/parent', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

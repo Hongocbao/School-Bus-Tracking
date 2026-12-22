@@ -2,6 +2,7 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
+    id: '/',
     name: 'Sao Mai Bus — Hệ thống Giám sát Xe Buýt Học Sinh',
     short_name: 'Sao Mai Bus',
     description:
@@ -24,6 +25,12 @@ export default function manifest(): MetadataRoute.Manifest {
         src: '/icons/icon-512.png',
         sizes: '512x512',
         type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: '/icons/icon-512.png',
+        sizes: '512x512',
+        type: 'image/png',
         purpose: 'maskable',
       },
       {
@@ -34,16 +41,16 @@ export default function manifest(): MetadataRoute.Manifest {
     ],
     shortcuts: [
       {
-        name: 'Đăng nhập hệ thống',
-        short_name: 'Đăng nhập',
-        url: '/login',
-        description: 'Cổng đăng nhập Tài xế, Phụ huynh và Quản trị viên',
-      },
-      {
         name: 'Theo dõi GPS Trực Tiếp',
         short_name: 'Live GPS',
         url: '/track?bus=BUS-01',
-        description: 'Xem vị trí xe, vệt đường đi và ETA theo thời gian thực',
+        description: 'Xem vị trí xe, vệt đường đi và ETA theo tốc độ thực tế',
+      },
+      {
+        name: 'Lịch sử hành trình',
+        short_name: 'Lịch sử',
+        url: '/history',
+        description: 'Xem lại tuyến đường đã đi và phát lại chuyến xe',
       },
       {
         name: 'Tài xế (Mobile)',

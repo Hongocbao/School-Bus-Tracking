@@ -7,6 +7,7 @@ import {
   Bus,
   Database,
   Download,
+  History,
   LogIn,
   LogOut,
   Pause,
@@ -99,6 +100,12 @@ export function TopNav() {
             label: 'Theo dõi GPS Live',
             icon: Radio,
           },
+          {
+            href: '/history',
+            matchPath: '/history',
+            label: 'Lịch sử chuyến',
+            icon: History,
+          },
         ]
       : role === 'driver'
         ? [
@@ -113,6 +120,12 @@ export function TopNav() {
               matchPath: '/track',
               label: 'Xem bản đồ Live',
               icon: Radio,
+            },
+            {
+              href: '/history',
+              matchPath: '/history',
+              label: 'Lịch sử chuyến',
+              icon: History,
             },
           ]
         : role === 'parent'
@@ -129,6 +142,12 @@ export function TopNav() {
                 label: 'Bản đồ GPS Live',
                 icon: Radio,
               },
+              {
+                href: '/history',
+                matchPath: '/history',
+                label: 'Lịch sử tuyến xe',
+                icon: History,
+              },
             ]
           : [
               {
@@ -136,6 +155,12 @@ export function TopNav() {
                 matchPath: '/track',
                 label: 'Bản đồ GPS Live',
                 icon: Radio,
+              },
+              {
+                href: '/install',
+                matchPath: '/install',
+                label: 'Tải App',
+                icon: Download,
               },
             ];
 
@@ -270,16 +295,30 @@ export function TopNav() {
               </button>
             )}
 
-            {canInstallPwa && (
+            {canInstallPwa ? (
               <button
                 type="button"
                 onClick={() => void installPwa()}
-                title="Cài đặt ứng dụng PWA"
-                className="hidden h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 xl:inline-flex"
+                title="Cài đặt ứng dụng về máy ngay"
+                className="hidden h-9 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-2.5 text-xs font-bold text-amber-900 transition hover:bg-amber-100 sm:inline-flex"
               >
                 <Download className="h-4 w-4 text-amber-600" />
-                <span>Cài PWA</span>
+                <span>Tải App</span>
               </button>
+            ) : (
+              <Link
+                href="/install"
+                title="Cài đặt ứng dụng về điện thoại và máy tính"
+                className={cn(
+                  'hidden h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition sm:inline-flex',
+                  pathname.startsWith('/install')
+                    ? 'border-amber-400 bg-amber-50 text-amber-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                )}
+              >
+                <Download className="h-4 w-4 text-amber-600" />
+                <span>Tải App</span>
+              </Link>
             )}
 
             {role === 'admin' && (

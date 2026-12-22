@@ -4,6 +4,10 @@
       ".read": true,
       ".write": true
     },
+    "tripRecords": {
+      ".read": true,
+      ".write": true
+    },
     "buses": {
       "$busId": {
         "live": {

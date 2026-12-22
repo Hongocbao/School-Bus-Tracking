@@ -14,6 +14,7 @@ import {
   ExternalLink,
   Filter,
   Gauge,
+  History,
   Map as MapIcon,
   MapPin,
   Navigation,
@@ -393,7 +394,7 @@ export function DriverApp() {
         type: 'warning',
         title: 'Cần truy cập qua HTTPS trên điện thoại',
         description:
-          'Trình duyệt di động thường chặn GPS trên HTTP. Hãy deploy lên Vercel (HTTPS) để phát GPS ngoài đường.',
+          'Trình duyệt di động thường chặn GPS trên HTTP. Hãy mở ứng dụng qua đường dẫn HTTPS (Cloudflare Workers) để phát GPS ngoài đường.',
       });
     }
 
@@ -593,8 +594,8 @@ export function DriverApp() {
             </p>
             <p className="mt-0.5">
               Trình duyệt điện thoại yêu cầu giao thức <strong>HTTPS</strong> để
-              đọc GPS thật ngoài đường. Vui lòng deploy ứng dụng lên{' '}
-              <strong>Vercel</strong> (tự động cấp HTTPS) hoặc mở trên{' '}
+              đọc GPS thật ngoài đường. Vui lòng mở ứng dụng qua đường dẫn{' '}
+              <strong>HTTPS</strong> hoặc{' '}
               <code className="font-mono">localhost</code> để kiểm thử.
             </p>
           </div>
@@ -649,6 +650,23 @@ export function DriverApp() {
           <span className="shrink-0 font-mono font-bold text-slate-800">
             {route?.startTime} – {route?.endTime}
           </span>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
+          <Link
+            href="/history"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 hover:bg-amber-50 hover:border-amber-300"
+          >
+            <History className="h-3.5 w-3.5 text-amber-600" />
+            <span>Lịch sử chuyến đã đi</span>
+          </Link>
+          <Link
+            href="/install"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+          >
+            <ExternalLink className="h-3.5 w-3.5 text-slate-500" />
+            <span>Tải App</span>
+          </Link>
         </div>
       </div>
 
@@ -1641,8 +1659,15 @@ export function DriverApp() {
         open={confirmEndTrip}
         onClose={() => setConfirmEndTrip(false)}
         onConfirm={() => {
+          const wasRealGps = liveGpsActive;
+          const capturedTripId = activeTripId || lastLivePayload?.tripId || undefined;
+          const capturedTrail = [...trailPoints];
           void stopRealGpsBroadcast(true);
-          void endTrip(bus.id);
+          void endTrip(bus.id, {
+            tripId: capturedTripId,
+            trailPoints: capturedTrail,
+            source: wasRealGps ? 'real_gps' : 'simulated',
+          });
         }}
         title="Kết thúc chuyến xe tại trường?"
         description={`Hệ thống sẽ dừng phát GPS và tự động xác nhận ${countBoarded} học sinh trên xe ${bus.plateNumber} đã xuống xe an toàn.`}

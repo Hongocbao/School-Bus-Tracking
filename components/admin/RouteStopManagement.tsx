@@ -4,13 +4,20 @@ import React, { useMemo, useState } from 'react';
 import {
   Clock,
   Edit2,
+  Gauge,
   MapPin,
   Plus,
   Route as RouteIcon,
   School,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { useTracking } from '@/hooks/useTracking';
+import {
+  addMinutesToHHmm,
+  estimateRouteStopSchedule,
+  haversineDistanceKm,
+} from '@/services';
 import {
   BusRoute,
   RouteFormInput,
@@ -52,6 +59,7 @@ const EMPTY_ROUTE_FORM: RouteFormInput = {
 export function RouteStopManagement() {
   const {
     snapshot,
+    tripRecords,
     createRoute,
     updateRoute,
     deleteRoute,
@@ -64,6 +72,7 @@ export function RouteStopManagement() {
   const [selectedRouteId, setSelectedRouteId] = useState<string>(
     snapshot.routes[0]?.id ?? ''
   );
+  const [planningSpeedKmh, setPlanningSpeedKmh] = useState<number>(26);
 
   // Route modal state
   const [routeModalOpen, setRouteModalOpen] = useState(false);
@@ -104,6 +113,59 @@ export function RouteStopManagement() {
     if (!selectedRoute) return [];
     return snapshot.buses.filter((b) => b.routeId === selectedRoute.id);
   }, [snapshot.buses, selectedRoute]);
+
+  // Tốc độ trung bình đo được từ lịch sử các chuyến gần nhất của tuyến này
+  const measuredRouteSpeedKmh = useMemo(() => {
+    if (!selectedRoute) return null;
+    const matched = tripRecords.filter(
+      (t) => t.routeId === selectedRoute.id && t.avgSpeedKmh >= 6
+    );
+    if (matched.length === 0) return null;
+    const avg =
+      matched.reduce((sum, t) => sum + t.avgSpeedKmh, 0) / matched.length;
+    return Number(avg.toFixed(1));
+  }, [selectedRoute, tripRecords]);
+
+  // Bảng ước lượng khoảng cách & thời gian giữa các trạm theo tốc độ thiết lập / tốc độ đo
+  const routeScheduleEstimate = useMemo(() => {
+    if (!selectedRoute || routeStops.length === 0) {
+      return { totalDistanceKm: 0, totalMinutes: 0, items: [] };
+    }
+    return estimateRouteStopSchedule(
+      routeStops,
+      selectedRoute.startTime || '06:30',
+      planningSpeedKmh
+    );
+  }, [selectedRoute, routeStops, planningSpeedKmh]);
+
+  const scheduleItemByStopId = useMemo(
+    () => new Map(routeScheduleEstimate.items.map((i) => [i.stopId, i])),
+    [routeScheduleEstimate.items]
+  );
+
+  // Ước lượng trực tiếp ngay khi Admin chấm tọa độ trạm mới trên bản đồ trong modal
+  const draftStopEtaPreview = useMemo(() => {
+    if (!selectedRoute || routeStops.length === 0) return null;
+    const prevStop =
+      routeStops
+        .filter((s) => s.id !== editingStop?.id && s.orderIndex < stopForm.orderIndex)
+        .sort((a, b) => b.orderIndex - a.orderIndex)[0] ??
+      routeStops[routeStops.length - 1];
+    if (!prevStop) return null;
+    const segKm =
+      haversineDistanceKm(
+        { lat: prevStop.lat, lng: prevStop.lng },
+        { lat: stopForm.lat, lng: stopForm.lng }
+      ) * 1.22;
+    const minutes = Math.max(1, Math.round((segKm / Math.max(10, planningSpeedKmh)) * 60));
+    const suggestedTime = addMinutesToHHmm(prevStop.scheduledTime || selectedRoute.startTime, minutes);
+    return {
+      prevStopName: prevStop.name,
+      distanceKm: Number(segKm.toFixed(2)),
+      minutes,
+      suggestedTime,
+    };
+  }, [selectedRoute, routeStops, editingStop?.id, stopForm.orderIndex, stopForm.lat, stopForm.lng, planningSpeedKmh]);
 
   const openCreateRoute = () => {
     setEditingRoute(null);
@@ -341,7 +403,15 @@ export function RouteStopManagement() {
                       Danh sách trạm dừng — {selectedRoute.name}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Tổng cộng {routeStops.length} điểm đón trả theo thứ tự hành trình.
+                      Tổng cộng {routeStops.length} điểm đón trả •{' '}
+                      <strong className="text-slate-700">
+                        {routeScheduleEstimate.totalDistanceKm} km
+                      </strong>{' '}
+                      • Ước lượng{' '}
+                      <strong className="text-amber-700">
+                        ~{routeScheduleEstimate.totalMinutes} phút
+                      </strong>{' '}
+                      ở tốc độ {planningSpeedKmh} km/h.
                     </p>
                   </div>
                   <button
@@ -354,11 +424,51 @@ export function RouteStopManagement() {
                   </button>
                 </div>
 
+                {/* Thanh tính toán ước lượng thời gian đến từng trạm theo tốc độ đo */}
+                <div className="mb-4 flex flex-col gap-2.5 rounded-xl border border-amber-200/80 bg-amber-50/50 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-center gap-2 text-xs">
+                    <Gauge className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span className="font-bold text-slate-800">
+                      Tốc độ ước lượng ETA trạm:
+                    </span>
+                    <span className="rounded-full bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-400">
+                      {planningSpeedKmh} km/h
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <input
+                      type="range"
+                      min={15}
+                      max={50}
+                      step={1}
+                      value={planningSpeedKmh}
+                      onChange={(e) => setPlanningSpeedKmh(Number(e.target.value))}
+                      aria-label="Điều chỉnh tốc độ ước lượng thời gian giữa các trạm"
+                      className="h-1.5 w-32 cursor-pointer accent-amber-500"
+                    />
+                    {measuredRouteSpeedKmh && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPlanningSpeedKmh(Math.round(measuredRouteSpeedKmh))
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>
+                          Dùng tốc độ đo TB ({measuredRouteSpeedKmh} km/h)
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 <div className="space-y-2.5">
                   {routeStops.map((stop) => {
                     const stuCount = snapshot.students.filter(
                       (s) => s.stopId === stop.id
                     ).length;
+                    const est = scheduleItemByStopId.get(stop.id);
                     return (
                       <div
                         key={stop.id}
@@ -396,8 +506,14 @@ export function RouteStopManagement() {
                             <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
                               <span className="flex items-center gap-1 font-semibold text-slate-700">
                                 <Clock className="h-3 w-3" />
-                                Dự kiến: {stop.scheduledTime}
+                                Lịch: {stop.scheduledTime}
                               </span>
+                              {est && est.segmentDistanceKm > 0 && (
+                                <span className="rounded-full bg-amber-100/80 px-2 py-0.5 font-mono font-bold text-amber-900">
+                                  +{est.segmentDistanceKm} km • ~{est.segmentMinutes}p
+                                  (tới lúc {est.suggestedTime})
+                                </span>
+                              )}
                               <span className="font-mono">
                                 {stop.lat.toFixed(4)}, {stop.lng.toFixed(4)}
                               </span>
@@ -621,6 +737,36 @@ export function RouteStopManagement() {
             }
             heightClassName="h-[240px]"
           />
+
+          {draftStopEtaPreview && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950">
+              <span>
+                Cách trạm <strong>{draftStopEtaPreview.prevStopName}</strong>{' '}
+                khoảng{' '}
+                <strong className="font-mono">
+                  {draftStopEtaPreview.distanceKm} km
+                </strong>{' '}
+                • Ước lượng{' '}
+                <strong>~{draftStopEtaPreview.minutes} phút</strong> (ở{' '}
+                {planningSpeedKmh} km/h) → Dự kiến{' '}
+                <strong className="font-mono">
+                  {draftStopEtaPreview.suggestedTime}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setStopForm((prev) => ({
+                    ...prev,
+                    scheduledTime: draftStopEtaPreview.suggestedTime,
+                  }))
+                }
+                className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-amber-400 hover:bg-slate-800"
+              >
+                Áp dụng giờ {draftStopEtaPreview.suggestedTime}
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>

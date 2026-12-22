@@ -177,15 +177,23 @@ export function LoginPortal() {
             <span>Mã QR điện thoại</span>
           </button>
 
-          {canInstallPwa && (
+          {canInstallPwa ? (
             <button
               type="button"
               onClick={() => void installPwa()}
-              className="hidden items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white transition hover:bg-slate-800 sm:inline-flex"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white transition hover:bg-slate-800"
             >
               <Download className="h-3.5 w-3.5 text-amber-400" />
               <span>Cài App</span>
             </button>
+          ) : (
+            <Link
+              href="/install"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white transition hover:bg-slate-800"
+            >
+              <Download className="h-3.5 w-3.5 text-amber-400" />
+              <span>Tải App</span>
+            </Link>
           )}
         </div>
       </div>

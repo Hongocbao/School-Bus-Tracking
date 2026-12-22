@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Bus,
   GraduationCap,
+  History,
   Map,
   QrCode,
   Route,
@@ -17,11 +18,19 @@ import { RouteStopManagement } from './RouteStopManagement';
 import { StudentManagement } from './StudentManagement';
 import { IncidentManagement } from './IncidentManagement';
 import { QrSharePanel } from '@/components/qr/QrSharePanel';
+import { TripHistoryReplay } from '@/components/history/TripHistoryReplay';
 
-type AdminTab = 'live' | 'buses' | 'routes' | 'students' | 'incidents' | 'qr';
+type AdminTab =
+  | 'live'
+  | 'history'
+  | 'buses'
+  | 'routes'
+  | 'students'
+  | 'incidents'
+  | 'qr';
 
 export function AdminDashboard() {
-  const { snapshot } = useTracking();
+  const { snapshot, tripRecords } = useTracking();
   const [activeTab, setActiveTab] = useState<AdminTab>('live');
 
   const openIncidentsCount = snapshot.incidents.filter(
@@ -36,6 +45,13 @@ export function AdminDashboard() {
     badgeTone?: 'danger' | 'neutral';
   }[] = [
     { id: 'live', label: 'Giám sát bản đồ', icon: Map },
+    {
+      id: 'history',
+      label: 'Lịch sử chuyến đi',
+      icon: History,
+      badge: tripRecords.length,
+      badgeTone: 'neutral',
+    },
     {
       id: 'buses',
       label: 'Xe buýt',
@@ -138,6 +154,7 @@ export function AdminDashboard() {
         {/* Nội dung chính */}
         <section className="min-w-0 lg:col-span-9 xl:col-span-10">
           {activeTab === 'live' && <AdminLiveMonitor />}
+          {activeTab === 'history' && <TripHistoryReplay embedded />}
           {activeTab === 'buses' && <BusManagement />}
           {activeTab === 'routes' && <RouteStopManagement />}
           {activeTab === 'students' && <StudentManagement />}

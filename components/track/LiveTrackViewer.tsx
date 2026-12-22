@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   AlertTriangle,
+  BellRing,
+  BookmarkCheck,
   Bus as BusIcon,
   Check,
   Clock,
@@ -15,17 +17,20 @@ import {
   EyeOff,
   Flag,
   Gauge,
+  History,
   LocateFixed,
   MapPin,
   Navigation,
   Pause,
   Play,
+  Plus,
   Radio,
   Route as RouteIcon,
   Smartphone,
   Trash2,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
@@ -33,6 +38,7 @@ import { BusMap } from '@/components/map/BusMap';
 import { SCHOOL_INFO } from '@/data/mock';
 import { firebaseProjectId, isFirebaseConfigured } from '@/lib/firebase';
 import {
+  estimateMultiStopEtas,
   formatCompassDirection,
   getLiveTransportMode,
   getPolylineLengthKm,
@@ -41,10 +47,18 @@ import {
   toLiveBusCode,
   toStoreBusId,
 } from '@/services';
-import { Bus, GeoPoint, GpsTrailPoint, LiveGpsPayload } from '@/types';
+import {
+  Bus,
+  CustomMapStop,
+  GeoPoint,
+  GpsTrailPoint,
+  LiveGpsPayload,
+} from '@/types';
 import { cn, formatTime } from '@/lib/utils';
 
-type TargetMode = 'stop' | 'viewer_gps' | 'map_pick';
+type TargetMode = 'stop' | 'map_pick' | 'viewer_gps';
+
+const CUSTOM_STOPS_STORAGE_PREFIX = 'school_bus_custom_stops_v1_';
 
 const STALE_WARNING_SEC = 15;
 const SIGNAL_LOST_SEC = 30;
@@ -58,6 +72,7 @@ export function LiveTrackViewer() {
     simRunning,
     simTargetBusId,
     toggleSimulation,
+    saveTripSnapshot,
     pushToast,
   } = useTracking();
 
@@ -103,14 +118,51 @@ export function LiveTrackViewer() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Thiết lập trạm đích để tính khoảng cách & ETA
+  // Thiết lập trạm đích & chuỗi trạm tự ghim trên bản đồ + tốc độ ước lượng
   const [targetMode, setTargetMode] = useState<TargetMode>('stop');
   const [selectedStopId, setSelectedStopId] = useState<string>('');
   const [customTargetPoint, setCustomTargetPoint] = useState<GeoPoint | null>(
     null
   );
+  const [customStops, setCustomStops] = useState<CustomMapStop[]>([]);
+  const [newStopLabel, setNewStopLabel] = useState('');
+  const [fallbackSpeedKmh, setFallbackSpeedKmh] = useState<number>(28);
   const [pickingTargetOnMap, setPickingTargetOnMap] = useState(false);
   const [locatingViewer, setLocatingViewer] = useState(false);
+  const [savingTrip, setSavingTrip] = useState(false);
+
+  // Tải danh sách trạm tự ghim của xe hiện tại từ localStorage
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(
+        `${CUSTOM_STOPS_STORAGE_PREFIX}${busCode}`
+      );
+      if (raw) {
+        const parsed = JSON.parse(raw) as CustomMapStop[];
+        if (Array.isArray(parsed)) {
+          setCustomStops(parsed);
+          return;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    setCustomStops([]);
+  }, [busCode]);
+
+  const persistCustomStops = (next: CustomMapStop[]) => {
+    setCustomStops(next);
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(
+        `${CUSTOM_STOPS_STORAGE_PREFIX}${busCode}`,
+        JSON.stringify(next)
+      );
+    } catch {
+      // ignore
+    }
+  };
 
   // Đồng bộ & kiểm soát quyền xem đúng xe khi URL ?bus=... thay đổi
   useEffect(() => {
@@ -273,13 +325,70 @@ export function LiveTrackViewer() {
     return 'online';
   }, [livePayload, secondsSinceUpdate]);
 
-  // Tính trạm đích hiện hành & khoảng cách / ETA
+  // Tính ETA theo tốc độ đo thực tế cho toàn bộ trạm tuyến & trạm tự ghim trên bản đồ
+  const multiStopEta = useMemo(() => {
+    const busPos = {
+      lat: effectiveBus.currentLat,
+      lng: effectiveBus.currentLng,
+    };
+
+    const stopsToEstimate =
+      targetMode === 'map_pick'
+        ? customStops.map((s) => ({
+            id: s.id,
+            name: s.name,
+            lat: s.lat,
+            lng: s.lng,
+            orderIndex: s.orderIndex,
+            isCustom: true,
+          }))
+        : routeStops.map((s) => ({
+            id: s.id,
+            name: s.name,
+            lat: s.lat,
+            lng: s.lng,
+            orderIndex: s.orderIndex,
+            scheduledTime: s.scheduledTime,
+            isSchool: s.isSchool,
+          }));
+
+    return estimateMultiStopEtas({
+      busPos,
+      liveSpeedKmh: effectiveBus.speedKmh,
+      trailPoints,
+      stops: stopsToEstimate,
+      currentStopIndex: effectiveBus.currentStopIndex,
+      busTripStatus: effectiveBus.tripStatus,
+      manualFallbackSpeedKmh: fallbackSpeedKmh,
+      nowMs,
+      sequentialChain: true,
+    });
+  }, [
+    effectiveBus.currentLat,
+    effectiveBus.currentLng,
+    effectiveBus.speedKmh,
+    effectiveBus.currentStopIndex,
+    effectiveBus.tripStatus,
+    targetMode,
+    customStops,
+    routeStops,
+    trailPoints,
+    fallbackSpeedKmh,
+    nowMs,
+  ]);
+
+  // Tính trạm đích hiện hành & khoảng cách / ETA chính
   const activeTarget = useMemo(() => {
     if (targetMode === 'stop') {
       const stop = routeStops.find((s) => s.id === selectedStopId);
       if (stop) {
         return { lat: stop.lat, lng: stop.lng, name: stop.name };
       }
+    }
+    if (targetMode === 'map_pick' && customStops.length > 0) {
+      const nextStop =
+        customStops[customStops.length - 1];
+      return { lat: nextStop.lat, lng: nextStop.lng, name: nextStop.name };
     }
     if (customTargetPoint) {
       return {
@@ -296,33 +405,96 @@ export function LiveTrackViewer() {
       lng: SCHOOL_INFO.lng,
       name: SCHOOL_INFO.shortName,
     };
-  }, [targetMode, routeStops, selectedStopId, customTargetPoint]);
+  }, [targetMode, routeStops, selectedStopId, customStops, customTargetPoint]);
 
   const etaMetrics = useMemo(() => {
     const distKm = haversineDistanceKm(
       { lat: effectiveBus.currentLat, lng: effectiveBus.currentLng },
       { lat: activeTarget.lat, lng: activeTarget.lng }
     );
+    const roadDistKm = distKm * 1.22;
     const distMeters = Math.round(distKm * 1000);
-    const arrived = distMeters <= 80;
-    // Dùng tốc độ thật nếu xe đang chạy (>= 8 km/h), ngược lại dùng tốc độ nội đô trung bình 25 km/h
-    const speedForEta =
-      effectiveBus.speedKmh >= 8 ? effectiveBus.speedKmh : 25;
+    const arrived = distMeters <= 90;
+    const speedForEta = multiStopEta.speedInfo.speedKmh;
     const etaMinutes = arrived
       ? 0
-      : Math.max(1, Math.round((distKm / speedForEta) * 60));
+      : Math.max(1, Math.round((roadDistKm / speedForEta) * 60));
+
+    const arrivalDate = new Date(nowMs + etaMinutes * 60 * 1000);
+    const arrivalClock = `${String(arrivalDate.getHours()).padStart(2, '0')}:${String(
+      arrivalDate.getMinutes()
+    ).padStart(2, '0')}`;
 
     return {
-      distKm,
+      distKm: roadDistKm,
       distMeters,
       arrived,
       etaMinutes,
+      arrivalClock,
+      speedUsedKmh: speedForEta,
       distanceText:
         distMeters < 1000
           ? `${distMeters} m`
-          : `${distKm.toFixed(2)} km`,
+          : `${roadDistKm.toFixed(2)} km`,
     };
-  }, [effectiveBus.currentLat, effectiveBus.currentLng, effectiveBus.speedKmh, activeTarget]);
+  }, [
+    effectiveBus.currentLat,
+    effectiveBus.currentLng,
+    activeTarget,
+    multiStopEta.speedInfo.speedKmh,
+    nowMs,
+  ]);
+
+  const arrivingSoonStop = useMemo(
+    () =>
+      multiStopEta.estimates.find(
+        (e) =>
+          e.status === 'arriving' ||
+          (e.status === 'upcoming' && e.etaMinutes <= 2 && e.distanceMeters <= 450)
+      ) ?? null,
+    [multiStopEta.estimates]
+  );
+
+  const mapCustomStopPins = useMemo(() => {
+    const etaById = new Map(
+      multiStopEta.estimates.map((e) => [e.stopId, e])
+    );
+    return customStops.map((s) => {
+      const est = etaById.get(s.id);
+      return {
+        id: s.id,
+        name: s.name,
+        lat: s.lat,
+        lng: s.lng,
+        orderIndex: s.orderIndex,
+        etaLabel: est
+          ? est.etaMinutes === 0
+            ? 'Đã tới'
+            : `~${est.etaMinutes}p (${est.estimatedArrivalTime})`
+          : undefined,
+        distanceLabel: est
+          ? est.distanceMeters < 1000
+            ? `${est.distanceMeters}m`
+            : `${est.distanceKm.toFixed(2)} km`
+          : undefined,
+      };
+    });
+  }, [customStops, multiStopEta.estimates]);
+
+  const handleSaveCurrentTrip = async () => {
+    if (!storeBus) return;
+    setSavingTrip(true);
+    try {
+      await saveTripSnapshot({
+        busId: storeBus.id,
+        tripId: livePayload?.tripId,
+        trailPoints,
+        source: isThisBusSimulating ? 'simulated' : 'real_gps',
+      });
+    } finally {
+      setSavingTrip(false);
+    }
+  };
 
   const trailDistanceKm = useMemo(
     () => getPolylineLengthKm(trailPoints),
@@ -505,6 +677,28 @@ export function LiveTrackViewer() {
             <span>{copiedLink ? 'Đã copy' : 'Chia sẻ link'}</span>
           </button>
 
+          {storeBus && (
+            <button
+              type="button"
+              disabled={savingTrip}
+              onClick={() => void handleSaveCurrentTrip()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+            >
+              <BookmarkCheck className="h-3.5 w-3.5" />
+              <span>{savingTrip ? 'Đang lưu...' : 'Lưu chuyến'}</span>
+            </button>
+          )}
+
+          {session && (
+            <Link
+              href="/history"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
+            >
+              <History className="h-3.5 w-3.5 text-blue-600" />
+              <span>Lịch sử chuyến</span>
+            </Link>
+          )}
+
           {session?.role === 'admin' ? (
             <Link
               href="/admin"
@@ -588,6 +782,35 @@ export function LiveTrackViewer() {
         </div>
       )}
 
+      {arrivingSoonStop && signalState !== 'lost' && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-emerald-950"
+        >
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm">
+            <BellRing className="h-4 w-4 shrink-0 animate-bounce text-emerald-600" />
+            <span>
+              <strong>Xe sắp đến trạm {arrivingSoonStop.stopName}!</strong> Còn{' '}
+              <strong className="font-mono">
+                {arrivingSoonStop.distanceMeters < 1000
+                  ? `${arrivingSoonStop.distanceMeters} m`
+                  : `${arrivingSoonStop.distanceKm.toFixed(2)} km`}
+              </strong>{' '}
+              (dự kiến{' '}
+              <strong>
+                {arrivingSoonStop.etaMinutes === 0
+                  ? 'đang tới ngay'
+                  : `~${arrivingSoonStop.etaMinutes} phút`}
+              </strong>{' '}
+              ở tốc độ {arrivingSoonStop.speedUsedKmh} km/h).
+            </span>
+          </div>
+          <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 font-mono text-[11px] font-bold text-white">
+            ETA {arrivingSoonStop.estimatedArrivalTime}
+          </span>
+        </div>
+      )}
+
       {/* BỐ CỤC CHÍNH: BẢN ĐỒ TRÁI + BẢNG TELEMETRY & ETA PHẢI */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         {/* Cột Bản đồ Leaflet */}
@@ -608,19 +831,32 @@ export function LiveTrackViewer() {
                   }
                 : null
             }
-            customTarget={activeTarget}
+            customTarget={targetMode === 'map_pick' && customStops.length > 0 ? null : activeTarget}
+            customStops={mapCustomStopPins}
             isSignalLost={signalState === 'lost'}
             pickMode={pickingTargetOnMap}
-            pickHintText="Nhấp lên bản đồ để đặt trạm đích tính khoảng cách & ETA"
+            pickHintText="Nhấp lên bản đồ để ghim trạm mới và tính ngay thời gian xe đến theo tốc độ đo"
             pickedPoint={pickingTargetOnMap ? customTargetPoint : null}
             onPickCoordinate={(pt) => {
               setTargetMode('map_pick');
               setCustomTargetPoint(pt);
-              setPickingTargetOnMap(false);
+              const nextOrder = customStops.length + 1;
+              const label =
+                newStopLabel.trim() || `Trạm thiết lập #${nextOrder}`;
+              const created: CustomMapStop = {
+                id: `custom-stop-${Date.now()}-${nextOrder}`,
+                name: label,
+                lat: pt.lat,
+                lng: pt.lng,
+                orderIndex: nextOrder,
+                createdAt: Date.now(),
+              };
+              persistCustomStops([...customStops, created]);
+              setNewStopLabel('');
               pushToast({
                 type: 'success',
-                title: 'Đã cập nhật điểm đích tính ETA',
-                description: `Tọa độ: ${pt.lat.toFixed(5)}, ${pt.lng.toFixed(5)}`,
+                title: `Đã ghim "${label}" trên bản đồ`,
+                description: `Đang tự động ước lượng ETA theo tốc độ ${multiStopEta.speedInfo.speedKmh} km/h.`,
               });
             }}
             heightClassName="h-[440px] sm:h-[540px] lg:h-[600px]"
@@ -791,16 +1027,51 @@ export function LiveTrackViewer() {
             </div>
           </div>
 
-          {/* Card Khoảng cách & ETA đến Trạm Đích */}
+          {/* Card Thiết lập Trạm trên bản đồ & Ước lượng ETA theo tốc độ đo */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
                 <Flag className="h-4 w-4 text-rose-600" />
-                <span>Khoảng cách & ETA đến trạm đích</span>
+                <span>Thiết lập trạm & ETA theo tốc độ đo</span>
               </h2>
             </div>
 
-            {/* Chọn nguồn trạm đích (hỗ trợ test ngoài đường ở bất kỳ đâu) */}
+            {/* Thanh nguồn tốc độ đang dùng tính ETA */}
+            <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-700">
+                  {multiStopEta.speedInfo.sourceLabel}
+                </span>
+                <span className="rounded-full bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-400">
+                  {multiStopEta.speedInfo.speedKmh} km/h
+                </span>
+              </div>
+              {multiStopEta.speedInfo.source === 'manual_estimate' && (
+                <div className="mt-2 flex items-center gap-2">
+                  <label
+                    htmlFor="fallback-speed-range"
+                    className="shrink-0 text-[10.5px] font-semibold text-slate-500"
+                  >
+                    Tốc độ dự tính:
+                  </label>
+                  <input
+                    id="fallback-speed-range"
+                    type="range"
+                    min={15}
+                    max={55}
+                    step={1}
+                    value={fallbackSpeedKmh}
+                    onChange={(e) => setFallbackSpeedKmh(Number(e.target.value))}
+                    className="h-1.5 flex-1 cursor-pointer accent-amber-500"
+                  />
+                  <span className="w-12 text-right font-mono text-[11px] font-bold text-slate-800">
+                    {fallbackSpeedKmh} km/h
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Chọn nguồn trạm */}
             <div className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 p-1 text-[11px] font-bold">
               <button
                 type="button"
@@ -819,19 +1090,6 @@ export function LiveTrackViewer() {
               </button>
               <button
                 type="button"
-                onClick={handleUseViewerLocationAsTarget}
-                disabled={locatingViewer}
-                className={cn(
-                  'rounded-lg py-1.5 transition',
-                  targetMode === 'viewer_gps'
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-600'
-                )}
-              >
-                {locatingViewer ? 'Đang định vị...' : 'Vị trí của tôi'}
-              </button>
-              <button
-                type="button"
                 onClick={() => {
                   setTargetMode('map_pick');
                   setPickingTargetOnMap(true);
@@ -843,15 +1101,29 @@ export function LiveTrackViewer() {
                     : 'text-slate-600'
                 )}
               >
-                Chọn bản đồ
+                Ghim bản đồ ({customStops.length})
+              </button>
+              <button
+                type="button"
+                onClick={handleUseViewerLocationAsTarget}
+                disabled={locatingViewer}
+                className={cn(
+                  'rounded-lg py-1.5 transition',
+                  targetMode === 'viewer_gps'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600'
+                )}
+              >
+                {locatingViewer ? 'Đang định vị...' : 'Vị trí tôi'}
               </button>
             </div>
 
             {targetMode === 'stop' && routeStops.length > 0 && (
-              <div className="mt-3">
+              <div className="mt-3 space-y-2.5">
                 <select
                   value={selectedStopId}
                   onChange={(e) => setSelectedStopId(e.target.value)}
+                  aria-label="Chọn trạm trên tuyến để xem chi tiết ETA"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
                 >
                   {routeStops.map((stop) => (
@@ -866,46 +1138,83 @@ export function LiveTrackViewer() {
             )}
 
             {targetMode === 'map_pick' && (
-              <button
-                type="button"
-                onClick={() => setPickingTargetOnMap((v) => !v)}
-                className={cn(
-                  'mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition',
-                  pickingTargetOnMap
-                    ? 'border-violet-400 bg-violet-50 text-violet-800'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              <div className="mt-3 space-y-2.5">
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={newStopLabel}
+                    onChange={(e) => setNewStopLabel(e.target.value)}
+                    placeholder="Tên trạm sắp ghim (VD: Cổng HUTECH)..."
+                    className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-violet-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPickingTargetOnMap((v) => !v)}
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1 rounded-xl border px-3 py-2 text-xs font-bold transition',
+                      pickingTargetOnMap
+                        ? 'border-violet-500 bg-violet-600 text-white'
+                        : 'border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100'
+                    )}
+                  >
+                    {pickingTargetOnMap ? (
+                      <>
+                        <Crosshair className="h-3.5 w-3.5 animate-pulse" />
+                        <span>Đang ghim...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Ghim trạm</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {customStops.length > 0 && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>
+                      Đã ghim <strong>{customStops.length}</strong> trạm (nhấp bản
+                      đồ để thêm tiếp)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => persistCustomStops([])}
+                      className="font-bold text-rose-600 hover:underline"
+                    >
+                      Xóa hết
+                    </button>
+                  </div>
                 )}
-              >
-                <Crosshair className="h-3.5 w-3.5" />
-                <span>
-                  {pickingTargetOnMap
-                    ? 'Đang chờ bạn nhấp lên bản đồ...'
-                    : 'Nhấp để chọn lại điểm đích trên bản đồ'}
-                </span>
-              </button>
+              </div>
             )}
 
-            {/* Kết quả Khoảng cách & ETA */}
-            <div className="mt-4 rounded-xl border border-rose-100 bg-rose-50/60 p-4">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-800">
-                <MapPin className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Đích: {activeTarget.name}</span>
+            {/* Kết quả Khoảng cách & ETA đích chính */}
+            <div className="mt-3.5 rounded-xl border border-rose-100 bg-rose-50/60 p-3.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-rose-800">
+                <span className="flex items-center gap-1.5 truncate">
+                  <MapPin className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Đích: {activeTarget.name}</span>
+                </span>
+                <span className="shrink-0 font-mono text-[11px] font-bold text-rose-700">
+                  ~{etaMetrics.arrivalClock}
+                </span>
               </div>
 
-              <div className="mt-3 grid grid-cols-2 gap-3">
-                <div className="rounded-xl bg-white p-3 shadow-2xs">
+              <div className="mt-2.5 grid grid-cols-2 gap-2.5">
+                <div className="rounded-xl bg-white p-2.5 shadow-2xs">
                   <p className="text-[11px] font-medium text-slate-500">
-                    Khoảng cách còn lại
+                    Quãng đường còn lại
                   </p>
-                  <p className="mt-0.5 font-mono text-xl font-extrabold text-slate-900">
+                  <p className="mt-0.5 font-mono text-lg font-extrabold text-slate-900">
                     {etaMetrics.distanceText}
                   </p>
                 </div>
-                <div className="rounded-xl bg-white p-3 shadow-2xs">
+                <div className="rounded-xl bg-white p-2.5 shadow-2xs">
                   <p className="text-[11px] font-medium text-slate-500">
-                    Dự kiến đến (ETA)
+                    Ước lượng đến (ETA)
                   </p>
-                  <p className="mt-0.5 font-mono text-xl font-extrabold text-rose-600">
+                  <p className="mt-0.5 font-mono text-lg font-extrabold text-rose-600">
                     {etaMetrics.arrived
                       ? 'Đã đến nơi'
                       : `~${etaMetrics.etaMinutes} phút`}
@@ -913,6 +1222,98 @@ export function LiveTrackViewer() {
                 </div>
               </div>
             </div>
+
+            {/* Bảng ETA từng trạm theo tốc độ đo */}
+            {multiStopEta.estimates.length > 0 && targetMode !== 'viewer_gps' && (
+              <div className="mt-3.5 space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  {targetMode === 'map_pick'
+                    ? 'Ước lượng đến từng trạm đã ghim'
+                    : 'Ước lượng đến từng trạm trên tuyến'}
+                </p>
+                <div className="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+                  {multiStopEta.estimates.map((est) => (
+                    <div
+                      key={est.stopId}
+                      className={cn(
+                        'flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs',
+                        est.status === 'passed'
+                          ? 'border-emerald-200/70 bg-emerald-50/40 text-slate-500'
+                          : est.status === 'arriving'
+                            ? 'border-amber-300 bg-amber-50/80 text-slate-900'
+                            : 'border-slate-100 bg-slate-50/70 text-slate-800'
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={cn(
+                            'flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-extrabold',
+                            est.isCustom
+                              ? 'bg-violet-600 text-white'
+                              : est.status === 'passed'
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-900 text-amber-400'
+                          )}
+                        >
+                          {est.orderIndex}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate font-bold">{est.stopName}</p>
+                          <p className="font-mono text-[10px] text-slate-500">
+                            {est.status === 'passed'
+                              ? 'Xe đã đi qua'
+                              : `${
+                                  est.distanceMeters < 1000
+                                    ? `${est.distanceMeters} m`
+                                    : `${est.distanceKm.toFixed(2)} km`
+                                } • Dự kiến ${est.estimatedArrivalTime}`}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          className={cn(
+                            'rounded-full px-2 py-0.5 font-mono text-[10.5px] font-extrabold',
+                            est.status === 'passed'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : est.status === 'arriving'
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-white text-slate-900 ring-1 ring-slate-200'
+                          )}
+                        >
+                          {est.status === 'passed'
+                            ? 'Đã qua'
+                            : est.etaMinutes === 0
+                              ? 'Tới nơi'
+                              : `~${est.etaMinutes}p`}
+                        </span>
+
+                        {est.isCustom && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              persistCustomStops(
+                                customStops
+                                  .filter((s) => s.id !== est.stopId)
+                                  .map((s, idx) => ({
+                                    ...s,
+                                    orderIndex: idx + 1,
+                                  }))
+                              )
+                            }
+                            aria-label={`Xóa trạm ${est.stopName}`}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Hướng dẫn cấu hình nhanh Firebase nếu chưa điền .env.local */}

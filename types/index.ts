@@ -160,6 +160,75 @@ export interface EtaInfo {
   passed: boolean;
 }
 
+export interface TripStopArrival {
+  stopId: string;
+  stopName: string;
+  orderIndex: number;
+  scheduledTime: string;
+  arrivedAt: number | null; // Unix timestamp ms khi xe đi qua trạm
+  distanceMeters: number;
+  speedKmhAtPass: number;
+}
+
+export type TripRecordSource = 'real_gps' | 'simulated' | 'sample';
+
+export interface CompletedTripRecord {
+  id: string;
+  busId: string;
+  busCode: string;
+  busPlate: string;
+  driverName: string;
+  routeId: string | null;
+  routeName: string;
+  routeColor: string;
+  shift: RouteShift;
+  startedAt: number;
+  endedAt: number;
+  durationSec: number;
+  totalDistanceKm: number;
+  avgSpeedKmh: number;
+  maxSpeedKmh: number;
+  pointsCount: number;
+  source: TripRecordSource;
+  attendanceSummary: {
+    total: number;
+    boarded: number;
+    droppedOff: number;
+    absent: number;
+  };
+  stopArrivals: TripStopArrival[];
+  path: GpsTrailPoint[];
+}
+
+export interface CustomMapStop {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  orderIndex: number;
+  createdAt: number;
+}
+
+export type EtaSpeedSource = 'live_gps' | 'trip_avg' | 'manual_estimate';
+
+export interface StopEtaEstimate {
+  stopId: string;
+  stopName: string;
+  orderIndex: number;
+  lat: number;
+  lng: number;
+  isCustom?: boolean;
+  isSchool?: boolean;
+  scheduledTime?: string;
+  distanceKm: number;
+  distanceMeters: number;
+  etaMinutes: number;
+  estimatedArrivalTime: string; // HH:mm
+  speedUsedKmh: number;
+  speedSource: EtaSpeedSource;
+  status: 'passed' | 'arriving' | 'upcoming';
+}
+
 export interface ToastMessage {
   id: string;
   type: 'success' | 'error' | 'warning' | 'info';

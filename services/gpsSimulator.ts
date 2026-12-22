@@ -9,6 +9,10 @@ import {
   toLiveBusCode,
 } from './liveGpsService';
 import { trackingStore } from './trackingStore';
+import {
+  buildCompletedTripRecord,
+  tripHistoryService,
+} from './tripHistoryService';
 
 export type SimulationSpeed = 1 | 2 | 5;
 
@@ -187,6 +191,23 @@ class GpsSimulator {
       let nextProgress = bus.routeProgress + distStepKm / totalLenKm;
 
       if (nextProgress >= 1) {
+        // Tự động lưu bản ghi hành trình vừa hoàn thành vào Lịch sử chuyến đi
+        const finishedBusCode = toLiveBusCode(bus.id);
+        const finishedTrail = liveGpsService.getLocalTrail(finishedBusCode, tripId);
+        if (finishedTrail.length >= 2) {
+          const completedRecord = buildCompletedTripRecord({
+            bus: { ...bus, routeProgress: 1 },
+            route: route ?? null,
+            stops,
+            students: snap.students,
+            trailPoints: finishedTrail,
+            source: 'simulated',
+            tripId,
+            endedAt: Date.now(),
+          });
+          void tripHistoryService.saveTrip(completedRecord);
+        }
+
         nextProgress = 0;
         this.dwellTicks.set(bus.id, 2);
         // Khởi tạo tripId mới cho vòng lặp mới để vệt đường sạch đẹp

@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Gauge,
   GraduationCap,
+  History,
   MapPin,
   Navigation,
   Pause,
@@ -25,6 +26,7 @@ import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
 import {
   calculateEtaToStop,
+  estimateMultiStopEtas,
   liveGpsService,
   toLiveBusCode,
 } from '@/services';
@@ -48,6 +50,7 @@ export function ParentApp() {
   const { session } = useAuth();
   const {
     snapshot,
+    tripRecords,
     simRunning,
     simTargetBusId,
     toggleSimulation,
@@ -220,6 +223,36 @@ export function ParentApp() {
       ),
     [snapshot.incidents, bus?.id]
   );
+
+  // Lịch sử các chuyến đi gần nhất của ĐÚNG xe đưa đón con phụ huynh (không lộ xe khác)
+  const myBusTripRecords = useMemo(() => {
+    if (!busCode) return [];
+    return tripRecords.filter((t) => toLiveBusCode(t.busCode) === busCode);
+  }, [tripRecords, busCode]);
+
+  // Ước lượng ETA theo tốc độ đo thực tế cho từng trạm trên tuyến của con
+  const stopEtaMap = useMemo(() => {
+    if (!bus || routeStops.length === 0) return new Map();
+    const { estimates } = estimateMultiStopEtas({
+      busPos: { lat: bus.currentLat, lng: bus.currentLng },
+      liveSpeedKmh: bus.speedKmh,
+      stops: routeStops.map((s) => ({
+        id: s.id,
+        name: s.name,
+        lat: s.lat,
+        lng: s.lng,
+        orderIndex: s.orderIndex,
+        scheduledTime: s.scheduledTime,
+        isSchool: s.isSchool,
+      })),
+      currentStopIndex: bus.currentStopIndex,
+      busTripStatus: bus.tripStatus,
+      manualFallbackSpeedKmh: 26,
+      nowMs,
+      sequentialChain: true,
+    });
+    return new Map(estimates.map((e) => [e.stopId, e]));
+  }, [bus, routeStops, nowMs]);
 
   if (!student) {
     return (
@@ -673,11 +706,20 @@ export function ParentApp() {
             </div>
           )}
 
-          {/* Timeline các trạm dừng */}
+          {/* Timeline các trạm dừng kèm ước lượng ETA theo tốc độ đo */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
-            <h3 className="mb-3 text-sm font-bold text-slate-900">
-              Tiến trình lộ trình tuyến {route?.code}
-            </h3>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                Tiến trình lộ trình tuyến {route?.code}
+              </h3>
+              <Link
+                href="/history"
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-amber-100 hover:text-amber-950"
+              >
+                <History className="h-3.5 w-3.5 text-amber-600" />
+                <span>Xem lại ({myBusTripRecords.length})</span>
+              </Link>
+            </div>
             <div className="space-y-3">
               {routeStops.map((stop, idx) => {
                 const isChildStop = stop.id === pickupStop?.id;
@@ -686,6 +728,7 @@ export function ParentApp() {
                   bus &&
                   bus.tripStatus === 'in_progress' &&
                   idx === bus.currentStopIndex;
+                const est = stopEtaMap.get(stop.id);
 
                 return (
                   <div
@@ -744,6 +787,13 @@ export function ParentApp() {
                             Xe đã đi qua
                           </span>
                         )}
+                        {!isPassed && est && est.status !== 'passed' && (
+                          <span className="rounded-full bg-white px-2 py-0.5 font-mono font-bold text-slate-700 ring-1 ring-slate-200">
+                            {est.etaMinutes === 0
+                              ? 'Đang tới trạm'
+                              : `~${est.etaMinutes}p (${est.distanceKm.toFixed(1)} km • ${est.estimatedArrivalTime})`}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -751,6 +801,39 @@ export function ParentApp() {
               })}
             </div>
           </div>
+
+          {/* Tóm tắt chuyến đã đi gần nhất của xe chở con */}
+          {myBusTripRecords.length > 0 && (
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
+                  <History className="h-3.5 w-3.5 text-amber-600" />
+                  <span>Chuyến xe gần nhất đã lưu</span>
+                </h3>
+                <span className="font-mono text-[11px] font-bold text-emerald-700">
+                  {myBusTripRecords[0].totalDistanceKm} km
+                </span>
+              </div>
+              <p className="mt-2 text-xs font-bold text-slate-900">
+                {myBusTripRecords[0].routeName}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Tốc độ TB đo được:{' '}
+                <strong className="text-slate-800">
+                  {myBusTripRecords[0].avgSpeedKmh} km/h
+                </strong>{' '}
+                (tối đa {myBusTripRecords[0].maxSpeedKmh} km/h) •{' '}
+                {myBusTripRecords[0].pointsCount} điểm GPS
+              </p>
+              <Link
+                href="/history"
+                className="mt-3 flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white transition hover:bg-slate-800"
+              >
+                <Play className="h-3.5 w-3.5 text-amber-400" />
+                <span>Xem lại tuyến đường & Phát lại bản đồ</span>
+              </Link>
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -9,20 +9,27 @@ import React, {
   useState,
 } from 'react';
 import {
+  buildCompletedTripRecord,
   gpsSimulator,
+  liveGpsService,
   SimulationSpeed,
+  toLiveBusCode,
   trackingStore,
+  tripHistoryService,
 } from '@/services';
 import {
   AttendanceStatus,
   BackendMode,
   BusFormInput,
+  CompletedTripRecord,
+  GpsTrailPoint,
   IncidentFormInput,
   RouteFormInput,
   StopFormInput,
   StudentFormInput,
   ToastMessage,
   TrackingSnapshot,
+  TripRecordSource,
 } from '@/types';
 import { generateId } from '@/lib/utils';
 
@@ -57,7 +64,23 @@ interface TrackingContextValue {
   updateStudent: (id: string, input: StudentFormInput) => Promise<void>;
   deleteStudent: (id: string) => Promise<void>;
   startTrip: (busId: string) => Promise<void>;
-  endTrip: (busId: string) => Promise<void>;
+  endTrip: (
+    busId: string,
+    options?: {
+      tripId?: string;
+      trailPoints?: GpsTrailPoint[];
+      source?: TripRecordSource;
+    }
+  ) => Promise<void>;
+  // Lịch sử chuyến đi (Trip History & Replay)
+  tripRecords: CompletedTripRecord[];
+  saveTripSnapshot: (params: {
+    busId: string;
+    tripId?: string;
+    trailPoints?: GpsTrailPoint[];
+    source?: TripRecordSource;
+  }) => Promise<CompletedTripRecord | null>;
+  deleteTripRecord: (tripId: string) => Promise<void>;
   markAttendance: (params: {
     studentId: string;
     busId: string;
@@ -75,6 +98,7 @@ interface TrackingContextValue {
   dismissToast: (id: string) => void;
   // PWA
   canInstallPwa: boolean;
+  isStandalonePwa: boolean;
   installPwa: () => Promise<void>;
   isOnline: boolean;
 }
@@ -91,9 +115,13 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
 
   const [simState, setSimState] = useState(() => gpsSimulator.getState());
+  const [tripRecords, setTripRecords] = useState<CompletedTripRecord[]>(() =>
+    tripHistoryService.getTrips()
+  );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalonePwa, setIsStandalonePwa] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
 
   const dismissToast = useCallback((id: string) => {
@@ -119,6 +147,19 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
     const unsubSim = gpsSimulator.subscribe((next) => {
       setSimState(next);
     });
+    const unsubTrips = tripHistoryService.subscribe((next) => {
+      setTripRecords(next);
+    });
+
+    if (typeof window !== 'undefined') {
+      const navStandalone =
+        (window.navigator as Navigator & { standalone?: boolean }).standalone ===
+        true;
+      const mqStandalone = window.matchMedia?.(
+        '(display-mode: standalone)'
+      ).matches;
+      setIsStandalonePwa(Boolean(navStandalone || mqStandalone));
+    }
 
     void trackingStore.init().then(() => {
       setSnapshot(trackingStore.getSnapshot());
@@ -149,16 +190,24 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
 
+    const handleAppInstalled = () => {
+      setIsStandalonePwa(true);
+      setDeferredPrompt(null);
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('beforeinstallprompt', handleInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
 
     return () => {
       unsubStore();
       unsubSim();
+      unsubTrips();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('beforeinstallprompt', handleInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
     };
   }, [pushToast]);
 
@@ -324,19 +373,91 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           });
         }
       },
-      endTrip: async (busId) => {
+      endTrip: async (busId, options) => {
+        const currentSnap = trackingStore.getSnapshot();
+        const busBefore = currentSnap.buses.find((b) => b.id === busId);
+        const busCode = toLiveBusCode(busId);
+        const livePayload = liveGpsService.getLocalLive(busCode);
+        const resolvedTripId = options?.tripId || livePayload?.tripId || undefined;
+        const resolvedTrail =
+          options?.trailPoints && options.trailPoints.length >= 2
+            ? options.trailPoints
+            : resolvedTripId
+              ? liveGpsService.getLocalTrail(busCode, resolvedTripId)
+              : [];
+
         const sim = gpsSimulator.getState();
-        if (sim.running && (sim.targetBusId === busId || sim.targetBusId === null)) {
+        const wasSimulating =
+          sim.running && (sim.targetBusId === busId || sim.targetBusId === null);
+        if (wasSimulating) {
           gpsSimulator.stop();
         }
+
         const bus = await trackingStore.endTrip(busId);
         if (bus) {
+          const latestSnap = trackingStore.getSnapshot();
+          const route =
+            latestSnap.routes.find((r) => r.id === bus.routeId) ?? null;
+          const stops = latestSnap.stops.filter((s) => s.routeId === bus.routeId);
+          const record = buildCompletedTripRecord({
+            bus: busBefore ?? bus,
+            route,
+            stops,
+            students: latestSnap.students,
+            trailPoints: resolvedTrail,
+            source: options?.source ?? (wasSimulating ? 'simulated' : 'real_gps'),
+            tripId: resolvedTripId,
+            endedAt: Date.now(),
+          });
+          await tripHistoryService.saveTrip(record);
+
           pushToast({
             type: 'success',
-            title: `Đã kết thúc chuyến xe ${bus.plateNumber}`,
-            description: 'Tất cả học sinh trên xe đã được xác nhận xuống xe an toàn.',
+            title: `Đã kết thúc & lưu hành trình xe ${bus.plateNumber}`,
+            description: `Đã lưu ${record.totalDistanceKm} km (TB ${record.avgSpeedKmh} km/h). Xem lại tại Lịch sử chuyến đi.`,
           });
         }
+      },
+      tripRecords,
+      saveTripSnapshot: async ({ busId, tripId, trailPoints, source }) => {
+        const snap = trackingStore.getSnapshot();
+        const bus = snap.buses.find((b) => b.id === busId);
+        if (!bus) return null;
+        const busCode = toLiveBusCode(bus.id);
+        const live = liveGpsService.getLocalLive(busCode);
+        const resolvedTripId = tripId || live?.tripId;
+        const resolvedTrail =
+          trailPoints && trailPoints.length >= 2
+            ? trailPoints
+            : resolvedTripId
+              ? liveGpsService.getLocalTrail(busCode, resolvedTripId)
+              : [];
+        const route = snap.routes.find((r) => r.id === bus.routeId) ?? null;
+        const stops = snap.stops.filter((s) => s.routeId === bus.routeId);
+        const record = buildCompletedTripRecord({
+          bus,
+          route,
+          stops,
+          students: snap.students,
+          trailPoints: resolvedTrail,
+          source: source ?? (gpsSimulator.getState().running ? 'simulated' : 'real_gps'),
+          tripId: resolvedTripId ? `${resolvedTripId}-snap` : undefined,
+          endedAt: Date.now(),
+        });
+        await tripHistoryService.saveTrip(record);
+        pushToast({
+          type: 'success',
+          title: `Đã lưu lịch sử hành trình ${bus.plateNumber}`,
+          description: `${record.totalDistanceKm} km • Tốc độ TB ${record.avgSpeedKmh} km/h • ${record.pointsCount} điểm GPS.`,
+        });
+        return record;
+      },
+      deleteTripRecord: async (tripId) => {
+        await tripHistoryService.deleteTrip(tripId);
+        pushToast({
+          type: 'info',
+          title: 'Đã xóa bản ghi chuyến đi khỏi lịch sử',
+        });
       },
       markAttendance: async (params) => {
         const { log, error } = await trackingStore.markStudentAttendance(params);
@@ -399,6 +520,7 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
       pushToast,
       dismissToast,
       canInstallPwa: Boolean(deferredPrompt),
+      isStandalonePwa,
       installPwa,
       isOnline,
     }),
@@ -407,6 +529,7 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
       backendMode,
       ready,
       simState,
+      tripRecords,
       startSimulation,
       stopSimulation,
       toggleSimulation,
@@ -415,6 +538,7 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
       pushToast,
       dismissToast,
       deferredPrompt,
+      isStandalonePwa,
       installPwa,
       isOnline,
     ]

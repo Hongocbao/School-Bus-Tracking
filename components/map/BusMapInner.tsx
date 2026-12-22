@@ -35,6 +35,16 @@ export interface BusMapProps {
   accuracyCircle?: { lat: number; lng: number; radiusMeters: number } | null;
   /** Trạm đích tùy chọn trên trang /track để tính khoảng cách & ETA */
   customTarget?: { lat: number; lng: number; name: string } | null;
+  /** Các trạm người dùng tự ghim trên bản đồ kèm ETA tính theo tốc độ đo thực tế */
+  customStops?: Array<{
+    id: string;
+    name: string;
+    lat: number;
+    lng: number;
+    orderIndex: number;
+    etaLabel?: string;
+    distanceLabel?: string;
+  }>;
   /** Đánh dấu mất tín hiệu GPS */
   isSignalLost?: boolean;
   /** Chế độ chọn tọa độ khi Admin thêm/sửa trạm hoặc đặt trạm đích */
@@ -222,6 +232,30 @@ function createTargetFlagIcon(name: string) {
   });
 }
 
+function createCustomStopPinIcon(
+  orderIndex: number,
+  name: string,
+  etaLabel?: string
+) {
+  const badgeText = etaLabel ? `${name} • ${etaLabel}` : name;
+  return L.divIcon({
+    className: 'custom-pinned-stop-marker',
+    html: `
+      <div style="transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;">
+        <div style="width:30px;height:30px;border-radius:9999px;background:#7C3AED;border:2.5px solid #FFFFFF;color:#FFFFFF;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(124,58,237,0.45);">
+          ${orderIndex}
+        </div>
+        <div style="margin-top:3px;padding:2px 7px;border-radius:999px;background:#4C1D95;color:#F5F3FF;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(15,23,42,0.28);max-width:190px;overflow:hidden;text-overflow:ellipsis;">
+          ${escapeHtml(badgeText)}
+        </div>
+      </div>
+    `,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+    popupAnchor: [0, -18],
+  });
+}
+
 function createTrailStartIcon() {
   return L.divIcon({
     className: 'custom-trail-start',
@@ -246,6 +280,7 @@ export default function BusMapInner({
   trailPoints = [],
   accuracyCircle = null,
   customTarget = null,
+  customStops = [],
   isSignalLost = false,
   pickMode = false,
   pickHintText = 'Nhấp trực tiếp lên bản đồ để lấy tọa độ trạm dừng',
@@ -260,6 +295,7 @@ export default function BusMapInner({
   const routeLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const trailLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const stopLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const customStopLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const incidentLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const accuracyLayerRef = useRef<L.Circle | null>(null);
   const targetMarkerRef = useRef<L.Marker | null>(null);
@@ -295,6 +331,7 @@ export default function BusMapInner({
     routeLayerGroupRef.current = L.layerGroup().addTo(map);
     trailLayerGroupRef.current = L.layerGroup().addTo(map);
     stopLayerGroupRef.current = L.layerGroup().addTo(map);
+    customStopLayerGroupRef.current = L.layerGroup().addTo(map);
     incidentLayerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
@@ -557,6 +594,51 @@ export default function BusMapInner({
       ).addTo(map);
     }
   }, [customTarget]);
+
+  // 8b. Vẽ chuỗi trạm người dùng tự thiết lập trên bản đồ kèm ETA trực tiếp
+  useEffect(() => {
+    const group = customStopLayerGroupRef.current;
+    if (!group) return;
+    group.clearLayers();
+    if (!customStops || customStops.length === 0) return;
+
+    const ordered = [...customStops].sort((a, b) => a.orderIndex - b.orderIndex);
+    if (ordered.length >= 2) {
+      L.polyline(
+        ordered.map((s) => [s.lat, s.lng] as [number, number]),
+        {
+          color: '#7C3AED',
+          weight: 3.5,
+          opacity: 0.75,
+          dashArray: '6 8',
+        }
+      ).addTo(group);
+    }
+
+    ordered.forEach((st) => {
+      L.marker([st.lat, st.lng], {
+        icon: createCustomStopPinIcon(st.orderIndex, st.name, st.etaLabel),
+        zIndexOffset: 620,
+      })
+        .bindPopup(
+          `<div style="padding:10px 12px;">
+            <div style="font-size:11px;font-weight:700;color:#6D28D9;margin-bottom:2px;">Trạm thiết lập #${st.orderIndex}</div>
+            <div style="font-size:13px;font-weight:800;color:#0F172A;">${escapeHtml(st.name)}</div>
+            ${
+              st.etaLabel || st.distanceLabel
+                ? `<div style="margin-top:4px;font-size:11.5px;color:#334155;">${escapeHtml(
+                    [st.distanceLabel, st.etaLabel].filter(Boolean).join(' • ')
+                  )}</div>`
+                : ''
+            }
+            <div style="margin-top:4px;font-family:monospace;font-size:10.5px;color:#64748B;">${st.lat.toFixed(
+              5
+            )}, ${st.lng.toFixed(5)}</div>
+          </div>`
+        )
+        .addTo(group);
+    });
+  }, [customStops]);
 
   // 9. Vẽ sự cố đang mở trên bản đồ
   useEffect(() => {

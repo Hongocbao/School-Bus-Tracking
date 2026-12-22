@@ -15,7 +15,7 @@ import { useTracking } from '@/hooks/useTracking';
 import { toLiveBusCode } from '@/services';
 import { cn } from '@/lib/utils';
 
-type QrPreset = 'portal' | 'track' | 'driver';
+type QrPreset = 'portal' | 'install' | 'track' | 'driver';
 
 interface QrSharePanelProps {
   compact?: boolean;
@@ -41,6 +41,9 @@ export function QrSharePanel({
 
   const targetUrl = useMemo(() => {
     const base = origin || '';
+    if (preset === 'install') {
+      return `${base}/install`;
+    }
     if (preset === 'track') {
       return `${base}/track?bus=${encodeURIComponent(busCode)}`;
     }
@@ -119,6 +122,12 @@ export function QrSharePanel({
       icon: QrCode,
     },
     {
+      id: 'install',
+      label: 'Tải App (PWA)',
+      desc: 'Cài về điện thoại & máy tính',
+      icon: Download,
+    },
+    {
       id: 'track',
       label: 'Xem xe Live',
       desc: `Mở thẳng bản đồ /track?bus=${busCode}`,
@@ -139,7 +148,7 @@ export function QrSharePanel({
         compact ? 'p-4' : 'p-6 shadow-2xs'
       )}
     >
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {presets.map((item) => {
           const Icon = item.icon;
           const active = preset === item.id;
