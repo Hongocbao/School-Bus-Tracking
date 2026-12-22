@@ -302,6 +302,16 @@ export default function BusMapInner({
   const pickMarkerRef = useRef<L.Marker | null>(null);
   const busMarkersRef = useRef<Map<string, L.Marker>>(new Map());
   const hasAutoFittedRef = useRef(false);
+  const pickModeRef = useRef(pickMode);
+  const onPickCoordinateRef = useRef(onPickCoordinate);
+
+  useEffect(() => {
+    pickModeRef.current = pickMode;
+  }, [pickMode]);
+
+  useEffect(() => {
+    onPickCoordinateRef.current = onPickCoordinate;
+  }, [onPickCoordinate]);
 
   const [tileMode, setTileMode] = useState<'osm' | 'clean'>('osm');
   const [followMode, setFollowMode] = useState(followSelectedBus);
@@ -367,21 +377,14 @@ export default function BusMapInner({
     tileLayerRef.current.bringToBack();
   }, [tileMode]);
 
-  // 3. Click chọn tọa độ (khi bật pickMode) + đổi con trỏ crosshair & cho phép nhấp xuyên qua marker/tuyến
+  // 3. Click chọn tọa độ (gắn 1 lần ổn định bằng ref để không bị gỡ khi parent re-render mỗi giây)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
-    const container = map.getContainer();
-    const overlayPane = map.getPane('overlayPane');
-    const markerPane = map.getPane('markerPane');
-    container.style.cursor = pickMode ? 'crosshair' : '';
-    if (overlayPane) overlayPane.style.pointerEvents = pickMode ? 'none' : '';
-    if (markerPane) markerPane.style.pointerEvents = pickMode ? 'none' : '';
-
     const handleClick = (e: L.LeafletMouseEvent) => {
-      if (pickMode && onPickCoordinate) {
-        onPickCoordinate({
+      if (pickModeRef.current && onPickCoordinateRef.current) {
+        onPickCoordinateRef.current({
           lat: Number(e.latlng.lat.toFixed(6)),
           lng: Number(e.latlng.lng.toFixed(6)),
         });
@@ -390,12 +393,9 @@ export default function BusMapInner({
 
     map.on('click', handleClick);
     return () => {
-      container.style.cursor = '';
-      if (overlayPane) overlayPane.style.pointerEvents = '';
-      if (markerPane) markerPane.style.pointerEvents = '';
       map.off('click', handleClick);
     };
-  }, [pickMode, onPickCoordinate]);
+  }, []);
 
   // 4. Hiển thị marker tọa độ đang chọn
   useEffect(() => {
@@ -816,6 +816,7 @@ export default function BusMapInner({
     <div
       className={cn(
         'relative w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100',
+        pickMode && 'bus-map-pick-mode',
         heightClassName,
         className
       )}

@@ -76,3 +76,15 @@ body {
 .bus-pulse-ring {
   animation: bus-pulse-ring 1.8s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
 }
+
+/* Chế độ ghim trạm trên bản đồ: nhấp xuyên qua marker & tuyến đường để chấm chính xác */
+.bus-map-pick-mode .leaflet-marker-pane,
+.bus-map-pick-mode .leaflet-marker-pane *,
+.bus-map-pick-mode .leaflet-overlay-pane,
+.bus-map-pick-mode .leaflet-overlay-pane * {
+  pointer-events: none !important;
+}
+
+.bus-map-pick-mode .leaflet-container {
+  cursor: crosshair !important;
+}
