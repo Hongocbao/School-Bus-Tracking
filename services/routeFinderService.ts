@@ -24,12 +24,14 @@ export interface RouteMatchResult {
 
 export interface GeocodedPlace {
   label: string;
+  name?: string;
+  address?: string;
   lat: number;
   lng: number;
-  source: 'local_landmark' | 'osm_nominatim';
+  source: 'local_landmark' | 'osm_photon' | 'osm_nominatim';
 }
 
-/** Chuẩn hóa tiếng Việt không dấu để tìm kiếm tên đường/khu vực cực nhanh */
+/** Chuẩn hóa tiếng Việt không dấu + đồng nhất i/y (kí/ký, ktx) để tìm địa điểm chuẩn xác */
 export function stripVietnameseAccents(input: string): string {
   return input
     .normalize('NFD')
@@ -37,6 +39,9 @@ export function stripVietnameseAccents(input: string): string {
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'D')
     .toLowerCase()
+    .replace(/\bktx\b/g, 'ky tuc xa')
+    .replace(/\bki tuc xa\b/g, 'ky tuc xa')
+    .replace(/\bdhqg\b/g, 'dai hoc quoc gia')
     .trim();
 }
 
@@ -139,28 +144,87 @@ export const QUICK_PICKUP_AREAS: GeocodedPlace[] = [
     lng: 106.6908,
     source: 'local_landmark',
   },
+  {
+    label: 'Ký túc xá Khu A ĐHQG TP.HCM, Tạ Quang Bửu, Đông Hòa',
+    name: 'Ký túc xá Khu A ĐHQG TP.HCM',
+    address: 'Tạ Quang Bửu, Đông Hòa, TP. Thủ Đức / Dĩ An',
+    lat: 10.877777,
+    lng: 106.805644,
+    source: 'local_landmark',
+  },
+  {
+    label: 'Ký túc xá Khu B ĐHQG TP.HCM, Trần Đại Nghĩa, Đông Hòa',
+    name: 'Ký túc xá Khu B ĐHQG TP.HCM',
+    address: 'Trần Đại Nghĩa, Đông Hòa, TP. Thủ Đức / Dĩ An',
+    lat: 10.883564,
+    lng: 106.778577,
+    source: 'local_landmark',
+  },
+  {
+    label: 'HUTECH Khu E – Khu Công nghệ cao, TP. Thủ Đức',
+    name: 'Đại học HUTECH – Khu Công nghệ cao (Khu E)',
+    address: 'Phân khu đào tạo E1, Khu Công nghệ cao, TP. Thủ Đức',
+    lat: 10.855575,
+    lng: 106.785373,
+    source: 'local_landmark',
+  },
+  {
+    label: 'Ngã tư Thủ Đức, Võ Văn Ngân – Xa lộ Hà Nội',
+    name: 'Ngã tư Thủ Đức',
+    address: 'Võ Văn Ngân – Xa lộ Hà Nội, TP. Thủ Đức',
+    lat: 10.84952,
+    lng: 106.77318,
+    source: 'local_landmark',
+  },
+  {
+    label: 'Bến xe Miền Đông mới, TP. Thủ Đức',
+    name: 'Bến xe Miền Đông mới',
+    address: '501 Hoàng Hữu Nam, Long Bình, TP. Thủ Đức',
+    lat: 10.87948,
+    lng: 106.81412,
+    source: 'local_landmark',
+  },
 ];
 
 /**
- * Tìm tọa độ địa chỉ / tên đường tại TP.HCM (ưu tiên địa danh/trạm nội bộ + OpenStreetMap Nominatim miễn phí).
+ * Tìm tọa độ địa chỉ / tên đường tại Việt Nam (TP.HCM, Thủ Đức, Bình Dương...):
+ * Kết hợp dữ liệu trạm nội bộ + Photon OpenStreetMap (hỗ trợ fuzzy tiếng Việt cực tốt) + Nominatim miễn phí.
  */
 export async function searchPickupLocation(
   query: string,
   stops: Stop[]
 ): Promise<GeocodedPlace[]> {
   const clean = query.trim();
-  if (!clean) return QUICK_PICKUP_AREAS.slice(0, 5);
+  if (!clean) return QUICK_PICKUP_AREAS.slice(0, 6);
 
   const normQ = stripVietnameseAccents(clean);
-  const localMatches: GeocodedPlace[] = [];
+  const tokens = normQ
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+  const matches: GeocodedPlace[] = [];
+
+  const pushUnique = (place: GeocodedPlace) => {
+    const dup = matches.some(
+      (m) =>
+        haversineDistanceKm(m, place) < 0.07 ||
+        stripVietnameseAccents(m.label) === stripVietnameseAccents(place.label)
+    );
+    if (!dup) matches.push(place);
+  };
 
   // 1. Khớp trước với các trạm dừng đang có trong hệ thống
   for (const st of stops) {
     if (st.isSchool) continue;
     const hay = stripVietnameseAccents(`${st.name} ${st.address}`);
-    if (hay.includes(normQ)) {
-      localMatches.push({
+    if (
+      hay.includes(normQ) ||
+      (tokens.length >= 2 && tokens.every((tk) => hay.includes(tk)))
+    ) {
+      pushUnique({
         label: `${st.name} — ${st.address}`,
+        name: st.name,
+        address: st.address,
         lat: st.lat,
         lng: st.lng,
         source: 'local_landmark',
@@ -168,58 +232,139 @@ export async function searchPickupLocation(
     }
   }
 
-  // 2. Khớp với danh sách khu vực TP.HCM phổ biến
+  // 2. Khớp với danh sách địa điểm nổi bật TP.HCM / Thủ Đức / Làng ĐH
   for (const area of QUICK_PICKUP_AREAS) {
+    const hay = stripVietnameseAccents(
+      `${area.label} ${area.name ?? ''} ${area.address ?? ''}`
+    );
     if (
-      stripVietnameseAccents(area.label).includes(normQ) &&
-      !localMatches.some(
-        (m) => haversineDistanceKm(m, area) < 0.08
-      )
+      hay.includes(normQ) ||
+      (tokens.length >= 2 && tokens.every((tk) => hay.includes(tk)))
     ) {
-      localMatches.push(area);
+      pushUnique(area);
     }
   }
 
-  if (localMatches.length >= 3) {
-    return localMatches.slice(0, 5);
-  }
+  // 3. Tra cứu song song Photon (Komoot/OSM - rất nhạy tiếng Việt, miễn phí) & Nominatim (OSM)
+  const photonPromise = (async (): Promise<GeocodedPlace[]> => {
+    try {
+      const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(
+        clean
+      )}&lat=10.8231&lon=106.7100&limit=6`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (!res.ok) return [];
+      const data = (await res.json()) as {
+        features?: Array<{
+          geometry?: { coordinates?: [number, number] };
+          properties?: {
+            name?: string;
+            housenumber?: string;
+            street?: string;
+            district?: string;
+            locality?: string;
+            city?: string;
+            state?: string;
+            countrycode?: string;
+          };
+        }>;
+      };
+      const out: GeocodedPlace[] = [];
+      for (const feat of data.features ?? []) {
+        const coords = feat.geometry?.coordinates;
+        const p = feat.properties;
+        if (!coords || coords.length < 2 || !p) continue;
+        // Ưu tiên kết quả trong lãnh thổ Việt Nam
+        if (p.countrycode && p.countrycode.toUpperCase() !== 'VN') continue;
+        const lng = Number(coords[0]);
+        const lat = Number(coords[1]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
 
-  // 3. Tra cứu miễn phí qua OpenStreetMap Nominatim cho mọi con đường bất kỳ ở TP.HCM
-  try {
-    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=4&countrycodes=vn&q=${encodeURIComponent(
-      `${clean}, Ho Chi Minh City`
-    )}`;
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
-    });
-    if (res.ok) {
+        const streetFull = [p.housenumber, p.street].filter(Boolean).join(' ');
+        const name = p.name || streetFull || p.district || p.city || clean;
+        const addrParts = [
+          streetFull && streetFull !== name ? streetFull : null,
+          p.district || p.locality,
+          p.city || p.state,
+        ].filter(Boolean);
+        const address = addrParts.join(', ') || name;
+        const label =
+          address && address !== name ? `${name} — ${address}` : name;
+
+        out.push({
+          label,
+          name,
+          address,
+          lat: Number(lat.toFixed(6)),
+          lng: Number(lng.toFixed(6)),
+          source: 'osm_photon',
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  })();
+
+  const nominatimPromise = (async (): Promise<GeocodedPlace[]> => {
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=vn&viewbox=106.35,11.16,107.05,10.35&accept-language=vi&q=${encodeURIComponent(
+        clean
+      )}`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (!res.ok) return [];
       const data = (await res.json()) as Array<{
+        name?: string;
         display_name?: string;
         lat?: string;
         lon?: string;
       }>;
+      const out: GeocodedPlace[] = [];
+      const userTypedCityOnly =
+        normQ === 'ho chi minh' || normQ === 'tphcm' || normQ === 'tp hcm';
       for (const item of data) {
         const lat = Number(item.lat);
         const lng = Number(item.lon);
-        if (Number.isFinite(lat) && Number.isFinite(lng) && item.display_name) {
-          localMatches.push({
-            label: item.display_name
-              .split(',')
-              .slice(0, 3)
-              .join(',')
-              .trim(),
-            lat: Number(lat.toFixed(6)),
-            lng: Number(lng.toFixed(6)),
-            source: 'osm_nominatim',
-          });
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || !item.display_name)
+          continue;
+        const shortLabel = item.display_name
+          .split(',')
+          .slice(0, 4)
+          .join(',')
+          .trim();
+        // Bỏ qua kết quả rơi về tâm "Ho Chi Minh City" chung chung khi người dùng tìm địa điểm cụ thể
+        const normLabel = stripVietnameseAccents(shortLabel);
+        if (
+          !userTypedCityOnly &&
+          (normLabel === 'ho chi minh city, vietnam' ||
+            normLabel === 'thanh pho ho chi minh, viet nam')
+        ) {
+          continue;
         }
+        const firstName =
+          item.name?.trim() || shortLabel.split(',')[0]?.trim() || shortLabel;
+        out.push({
+          label: shortLabel,
+          name: firstName,
+          address: shortLabel,
+          lat: Number(lat.toFixed(6)),
+          lng: Number(lng.toFixed(6)),
+          source: 'osm_nominatim',
+        });
       }
+      return out;
+    } catch {
+      return [];
     }
-  } catch {
-    // Giữ kết quả local nếu mạng chặn Nominatim
-  }
+  })();
 
-  return localMatches.slice(0, 6);
+  const [photonRes, nominatimRes] = await Promise.all([
+    photonPromise,
+    nominatimPromise,
+  ]);
+  for (const item of photonRes) pushUnique(item);
+  for (const item of nominatimRes) pushUnique(item);
+
+  return matches.slice(0, 7);
 }
 
 /**

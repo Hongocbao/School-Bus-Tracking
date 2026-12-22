@@ -104,6 +104,24 @@ export function RoutePickupFinder({
   );
   const [consultOpen, setConsultOpen] = useState(false);
 
+  // Tự động gợi ý địa điểm khi người dùng gõ trên /find-route (debounce 350ms)
+  useEffect(() => {
+    const clean = query.trim();
+    if (clean.length < 2 || clean === pickedLabel) {
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      void searchPickupLocation(clean, snapshot.stops).then((places) => {
+        if (active) setSearchSuggestions(places);
+      });
+    }, 350);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [query, pickedLabel, snapshot.stops]);
+
   const matches: RouteMatchResult[] = useMemo(() => {
     return findMatchingRoutesAndStops({
       routes: snapshot.routes,

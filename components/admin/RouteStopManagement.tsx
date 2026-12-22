@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Bus as BusIcon,
@@ -28,6 +28,7 @@ import {
   accountService,
   addMinutesToHHmm,
   estimateRouteStopSchedule,
+  GeocodedPlace,
   haversineDistanceKm,
   reverseGeocodePoint,
   searchPickupLocation,
@@ -135,6 +136,16 @@ export function RouteStopManagement() {
   const [draftPin, setDraftPin] = useState<PendingPinInfo | null>(null);
   const [draftMapQuery, setDraftMapQuery] = useState('');
   const [draftSearching, setDraftSearching] = useState(false);
+  const [draftSearchResults, setDraftSearchResults] = useState<GeocodedPlace[]>(
+    []
+  );
+
+  // Tìm kiếm địa chỉ trong Modal Thêm/Sửa trạm dừng
+  const [stopMapQuery, setStopMapQuery] = useState('');
+  const [stopSearching, setStopSearching] = useState(false);
+  const [stopSearchResults, setStopSearchResults] = useState<GeocodedPlace[]>(
+    []
+  );
 
   // Trạng thái gán xe buýt / tài xế mới đăng ký ngay khi tạo tuyến
   const [busAssignMode, setBusAssignMode] = useState<BusAssignMode>('none');
@@ -414,30 +425,132 @@ export function RouteStopManagement() {
     });
   };
 
+  // Tự động gợi ý địa điểm khi Admin gõ tên đường / KTX / trường học trong Modal Tạo tuyến mới
+  useEffect(() => {
+    if (!routeModalOpen || editingRoute) return;
+    const clean = draftMapQuery.trim();
+    if (clean.length < 2) {
+      setDraftSearchResults([]);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      setDraftSearching(true);
+      void searchPickupLocation(clean, snapshot.stops)
+        .then((places) => {
+          if (active) setDraftSearchResults(places);
+        })
+        .finally(() => {
+          if (active) setDraftSearching(false);
+        });
+    }, 320);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [draftMapQuery, routeModalOpen, editingRoute, snapshot.stops]);
+
+  // Tự động gợi ý địa điểm khi Admin gõ tìm đường trong Modal Thêm/Sửa trạm
+  useEffect(() => {
+    if (!stopModalOpen) return;
+    const clean = stopMapQuery.trim();
+    if (clean.length < 2) {
+      setStopSearchResults([]);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      setStopSearching(true);
+      void searchPickupLocation(clean, snapshot.stops)
+        .then((places) => {
+          if (active) setStopSearchResults(places);
+        })
+        .finally(() => {
+          if (active) setStopSearching(false);
+        });
+    }, 320);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [stopMapQuery, stopModalOpen, snapshot.stops]);
+
+  const selectDraftPlace = (pl: GeocodedPlace) => {
+    const cleanName = pl.name?.trim() || pl.label.split('—')[0]?.split(',')[0]?.trim() || pl.label;
+    const cleanAddr = pl.address?.trim() || pl.label;
+    setDraftPin({
+      lat: pl.lat,
+      lng: pl.lng,
+      name: cleanName,
+      address: cleanAddr,
+      resolving: false,
+    });
+    setDraftSearchResults([]);
+  };
+
+  const selectStopPlace = (pl: GeocodedPlace) => {
+    const cleanName = pl.name?.trim() || pl.label.split('—')[0]?.split(',')[0]?.trim() || pl.label;
+    const cleanAddr = pl.address?.trim() || pl.label;
+    setStopForm((prev) => ({
+      ...prev,
+      lat: pl.lat,
+      lng: pl.lng,
+      name: cleanName,
+      address: cleanAddr,
+    }));
+    setStopErrors((p) => ({ ...p, name: '', address: '' }));
+    setStopSearchResults([]);
+  };
+
   const handleSearchInCreateModal = async () => {
     if (!draftMapQuery.trim()) return;
     setDraftSearching(true);
     try {
       const places = await searchPickupLocation(draftMapQuery, snapshot.stops);
+      setDraftSearchResults(places);
       if (places.length > 0) {
         const top = places[0];
+        const cleanName =
+          top.name?.trim() ||
+          top.label.split('—')[0]?.split(',')[0]?.trim() ||
+          top.label;
         setDraftPin({
           lat: top.lat,
           lng: top.lng,
-          name: top.label.split(',')[0]?.trim() || top.label,
-          address: top.label,
+          name: cleanName,
+          address: top.address?.trim() || top.label,
           resolving: false,
         });
       } else {
         pushToast({
           type: 'info',
-          title: 'Không tìm thấy tên đường này',
+          title: 'Không tìm thấy địa điểm khớp chính xác',
           description:
-            'Admin có thể nhấp trực tiếp lên bản đồ OpenStreetMap để chọn tọa độ.',
+            'Hãy thử gõ ngắn gọn hơn (VD: Ký túc xá Khu A, HUTECH, Thủ Đức) hoặc chấm trực tiếp lên bản đồ.',
         });
       }
     } finally {
       setDraftSearching(false);
+    }
+  };
+
+  const handleSearchInStopModal = async () => {
+    if (!stopMapQuery.trim()) return;
+    setStopSearching(true);
+    try {
+      const places = await searchPickupLocation(stopMapQuery, snapshot.stops);
+      setStopSearchResults(places);
+      if (places.length > 0) {
+        selectStopPlace(places[0]);
+      } else {
+        pushToast({
+          type: 'info',
+          title: 'Không tìm thấy địa điểm khớp chính xác',
+          description: 'Hãy chấm trực tiếp vị trí trạm lên bản đồ bên dưới.',
+        });
+      }
+    } finally {
+      setStopSearching(false);
     }
   };
 
@@ -563,6 +676,7 @@ export function RouteStopManagement() {
     setDraftStops([]);
     setDraftPin(null);
     setDraftMapQuery('');
+    setDraftSearchResults([]);
     setBusAssignMode('none');
     setSelectedExistingBusId(snapshot.buses[0]?.id ?? '');
     setSelectedRegDriverId('');
@@ -797,6 +911,8 @@ export function RouteStopManagement() {
       isSchool: isDest,
     });
     setStopErrors({});
+    setStopMapQuery('');
+    setStopSearchResults([]);
     setStopModalOpen(true);
   };
 
@@ -813,6 +929,8 @@ export function RouteStopManagement() {
       isSchool: Boolean(stop.isSchool),
     });
     setStopErrors({});
+    setStopMapQuery('');
+    setStopSearchResults([]);
     setStopModalOpen(true);
   };
 
@@ -1009,7 +1127,9 @@ export function RouteStopManagement() {
                   routes={[selectedRoute]}
                   stops={routeStops}
                   students={snapshot.students}
-                  pickMode={mapQuickPickMode}
+                  pickMode={
+                    mapQuickPickMode && !routeModalOpen && !stopModalOpen
+                  }
                   pickHintText="Nhấp vào bản đồ để chọn lưu làm Trạm đón hoặc Điểm đích đến"
                   pickedPoint={
                     mainPendingPin
@@ -1573,6 +1693,39 @@ export function RouteStopManagement() {
                 </div>
               </div>
 
+              {/* Danh sách địa điểm gợi ý từ OpenStreetMap / Photon (chọn 1 chạm để bay bản đồ tới đó) */}
+              {draftSearchResults.length > 0 && (
+                <div className="max-h-44 overflow-y-auto rounded-xl border border-violet-200 bg-white p-1.5 shadow-sm">
+                  <p className="px-2 py-1 text-[10.5px] font-bold uppercase tracking-wider text-violet-700">
+                    Chọn địa điểm tìm thấy ({draftSearchResults.length}) — bản đồ
+                    sẽ tự bay tới
+                  </p>
+                  <div className="space-y-1">
+                    {draftSearchResults.map((pl) => (
+                      <button
+                        key={`${pl.lat}-${pl.lng}-${pl.label}`}
+                        type="button"
+                        onClick={() => selectDraftPlace(pl)}
+                        className="flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-violet-50"
+                      >
+                        <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-600" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-bold text-slate-900">
+                            {pl.name || pl.label.split('—')[0]}
+                          </p>
+                          <p className="truncate text-[11px] text-slate-500">
+                            {pl.address || pl.label}
+                          </p>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                          {pl.lat.toFixed(4)}, {pl.lng.toFixed(4)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <BusMap
                 buses={[]}
                 routes={draftMapPreview.previewRoutes}
@@ -2114,6 +2267,59 @@ export function RouteStopManagement() {
               <Flag className="h-3.5 w-3.5" />
               <span>Điểm đích đến (Trường / Cuối tuyến)</span>
             </button>
+          </div>
+
+          {/* Tìm nhanh địa chỉ / KTX / trường học ngay trong Modal thêm trạm */}
+          <div className="space-y-2">
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={stopMapQuery}
+                  onChange={(e) => setStopMapQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSearchInStopModal();
+                    }
+                  }}
+                  placeholder="Tìm địa chỉ (VD: Ký túc xá Khu A, HUTECH, Ngã tư Thủ Đức)..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-xs outline-none focus:border-amber-500 focus:bg-white"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={stopSearching}
+                onClick={() => void handleSearchInStopModal()}
+                className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                <Search className="h-3.5 w-3.5 text-amber-400" />
+                <span>{stopSearching ? 'Đang tìm...' : 'Tìm'}</span>
+              </button>
+            </div>
+            {stopSearchResults.length > 0 && (
+              <div className="max-h-40 overflow-y-auto rounded-xl border border-amber-200 bg-white p-1.5 shadow-sm">
+                {stopSearchResults.map((pl) => (
+                  <button
+                    key={`${pl.lat}-${pl.lng}-${pl.label}`}
+                    type="button"
+                    onClick={() => selectStopPlace(pl)}
+                    className="flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-amber-50"
+                  >
+                    <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-bold text-slate-900">
+                        {pl.name || pl.label.split('—')[0]}
+                      </p>
+                      <p className="truncate text-[11px] text-slate-500">
+                        {pl.address || pl.label}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <BusMap

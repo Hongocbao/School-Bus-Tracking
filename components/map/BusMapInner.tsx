@@ -417,6 +417,15 @@ export default function BusMapInner({
           offset: [0, -14],
         })
         .addTo(map);
+
+      // Nếu tọa độ vừa chọn (từ ô tìm địa chỉ / GPS) nằm ngoài khung nhìn hiện tại, tự bay bản đồ tới đó
+      const latLng = L.latLng(pickedPoint.lat, pickedPoint.lng);
+      const currentBounds = map.getBounds();
+      if (!currentBounds.pad(-0.12).contains(latLng) || map.getZoom() < 14) {
+        map.flyTo(latLng, Math.max(map.getZoom(), 16), {
+          duration: 0.65,
+        });
+      }
     }
   }, [pickMode, pickedPoint]);
 
@@ -815,7 +824,7 @@ export default function BusMapInner({
   return (
     <div
       className={cn(
-        'relative w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100',
+        'relative isolate w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100',
         pickMode && 'bus-map-pick-mode',
         heightClassName,
         className

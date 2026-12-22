@@ -543,7 +543,7 @@ export function VoiceCallProvider({
         <div
           role="dialog"
           aria-label="Cuộc gọi thoại đến"
-          className="fixed top-4 right-4 left-4 z-50 mx-auto max-w-md rounded-2xl border-2 border-emerald-400 bg-slate-950 p-4 text-white shadow-2xl"
+          className="fixed top-4 right-4 left-4 z-[1200] mx-auto max-w-md rounded-2xl border-2 border-emerald-400 bg-slate-950 p-4 text-white shadow-2xl"
         >
           <div className="flex items-center gap-3">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-500 text-slate-950 animate-pulse">
@@ -588,7 +588,7 @@ export function VoiceCallProvider({
         <div
           role="region"
           aria-label="Cuộc gọi thoại đang diễn ra"
-          className="fixed bottom-20 left-4 z-50 w-[calc(100vw-2rem)] max-w-xs rounded-2xl border border-emerald-400/50 bg-slate-950 p-4 text-white shadow-2xl sm:bottom-5"
+          className="fixed bottom-20 left-4 z-[1150] w-[calc(100vw-2rem)] max-w-xs rounded-2xl border border-emerald-400/50 bg-slate-950 p-4 text-white shadow-2xl sm:bottom-5"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2.5">
