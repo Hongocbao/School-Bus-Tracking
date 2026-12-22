@@ -88,3 +88,11 @@ body {
 .bus-map-pick-mode .leaflet-container {
   cursor: crosshair !important;
 }
+
+/* Chế độ Side-Panel kiểu Google Gemini trên máy tính: đẩy nhẹ nội dung sang trái để không che nút trên trang */
+@media (min-width: 1024px) {
+  html.ai-panel-docked body {
+    padding-right: 400px;
+    transition: padding-right 0.2s ease;
+  }
+}

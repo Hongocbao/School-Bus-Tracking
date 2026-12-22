@@ -690,8 +690,21 @@ export function DriverApp() {
     }
   };
 
+  const driverTabTitle =
+    activeTab === 'trip'
+      ? 'Điều khiển chuyến & Phát GPS'
+      : activeTab === 'attendance'
+        ? 'Điểm danh học sinh'
+        : activeTab === 'map'
+          ? 'Bản đồ dẫn đường Tài xế'
+          : 'Liên hệ Admin & Sự cố';
+
   return (
-    <div className="mx-auto min-h-[calc(100vh-4.5rem)] max-w-lg px-3 pt-4 pb-24 sm:px-4">
+    <div
+      data-ai-section={`driver-${activeTab}`}
+      data-ai-title={driverTabTitle}
+      className="mx-auto min-h-[calc(100vh-4.5rem)] max-w-lg px-3 pt-4 pb-24 sm:px-4"
+    >
       {/* CẢNH BÁO HTTPS BẮT BUỘC CHO GEOLOCATION TRÊN ĐIỆN THOẠI */}
       {isInsecureHttp && (
         <div className="mb-3 flex items-start gap-2.5 rounded-2xl border border-rose-300 bg-rose-50 p-3.5 text-rose-950 shadow-2xs">

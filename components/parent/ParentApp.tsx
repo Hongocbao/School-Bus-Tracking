@@ -280,7 +280,11 @@ export function ParentApp() {
   const primaryEta = trackingSchoolDestination ? etaToSchool : etaToPickup;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
+    <div
+      data-ai-section="parent-dashboard"
+      data-ai-title="Theo dõi xe & Điểm danh con"
+      className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6"
+    >
       {/* Header Phụ huynh — chỉ hiển thị con của chính phụ huynh đang đăng nhập */}
       <div className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs sm:flex-row sm:items-center">
         <div className="flex items-center gap-3">

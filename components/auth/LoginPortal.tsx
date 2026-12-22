@@ -218,7 +218,15 @@ export function LoginPortal() {
       {/* Main Centered Auth Card */}
       <div className="mx-auto my-6 grid w-full max-w-5xl grid-cols-1 items-stretch gap-6 lg:my-8 lg:grid-cols-12">
         {/* Cột trái: Form đăng nhập / đăng ký theo vai trò */}
-        <div className="flex flex-col justify-between rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8 lg:col-span-7">
+        <div
+          data-ai-section={authMode === 'register' ? 'auth-register' : 'auth-login'}
+          data-ai-title={
+            authMode === 'register'
+              ? 'Đăng ký hồ sơ Phụ huynh / Tài xế'
+              : 'Cổng Đăng nhập hệ thống'
+          }
+          className="flex flex-col justify-between rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8 lg:col-span-7"
+        >
           <div>
             {/* Thanh chuyển chế độ Đăng nhập / Đăng ký Phụ huynh & Tài xế */}
             <div className="mb-5 flex flex-wrap items-center justify-between gap-2">

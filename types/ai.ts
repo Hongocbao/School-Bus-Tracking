@@ -17,6 +17,16 @@ export interface AiScreenContext {
   pageTitle: string;
   role: AiRole;
   shareLabel: string;
+  /** Mã phân khu / tab đang mở (VD: admin-support, admin-routes, driver-attendance) */
+  activeSectionId?: string;
+  /** Tên hiển thị của tab / màn hình con đang mở */
+  activeSectionTitle?: string;
+  /** Tiêu đề hộp thoại Modal đang mở (nếu có) */
+  activeModalTitle?: string;
+  /** Các tiêu đề lớn đang nhìn thấy trên màn hình */
+  visibleHeadings?: string[];
+  /** Tóm tắt nội dung văn bản thực tế đang hiển thị trên màn hình / Modal */
+  visibleScreenText?: string;
   busId?: string;
   busPlate?: string;
   routeName?: string;
@@ -26,6 +36,9 @@ export interface AiScreenContext {
   attendanceSummary?: string;
   childSummary?: string;
   adminSummary?: string;
+  supportSummary?: string;
+  approvalsSummary?: string;
+  tripsSummary?: string;
   activeAlerts?: string[];
   visibleErrors?: string[];
 }

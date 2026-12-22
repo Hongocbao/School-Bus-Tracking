@@ -172,8 +172,14 @@ export function AdminDashboard() {
           </div>
         </aside>
 
-        {/* Nội dung chính */}
-        <section className="min-w-0 lg:col-span-9 xl:col-span-10">
+        {/* Nội dung chính — gắn ngữ cảnh sống để Trợ lý AI nhìn đúng tab đang mở */}
+        <section
+          data-ai-section={`admin-${activeTab}`}
+          data-ai-title={
+            menuItems.find((m) => m.id === activeTab)?.label ?? 'Trang Quản trị'
+          }
+          className="min-w-0 lg:col-span-9 xl:col-span-10"
+        >
           {activeTab === 'live' && <AdminLiveMonitor />}
           {activeTab === 'history' && <TripHistoryReplay embedded />}
           {activeTab === 'approvals' && <AccountApprovalManagement />}

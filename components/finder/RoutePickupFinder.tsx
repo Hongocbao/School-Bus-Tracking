@@ -266,6 +266,8 @@ export function RoutePickupFinder({
 
   return (
     <div
+      data-ai-section={embedded ? undefined : 'page-find-route'}
+      data-ai-title={embedded ? undefined : 'Tìm tuyến xe gần nhà & Khung giờ đón'}
       className={cn(
         'w-full max-w-full space-y-5 overflow-x-hidden',
         !embedded && 'mx-auto max-w-[1520px] px-4 py-6 sm:px-6'
