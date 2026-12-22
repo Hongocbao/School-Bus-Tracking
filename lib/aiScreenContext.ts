@@ -14,24 +14,24 @@ import { AiRole, AiScreenContext } from '@/types/ai';
 
 export const QUICK_PROMPTS_BY_ROLE: Record<AiRole, string[]> = {
   guest: [
-    'Hướng dẫn đăng nhập nhanh theo từng vai trò',
+    'Hướng dẫn đăng ký hồ sơ Phụ huynh hoặc Tài xế mới',
     'Tài khoản demo của Tài xế, Phụ huynh và Admin là gì?',
-    'Làm sao quét mã QR mở trên điện thoại để test GPS?',
+    'Làm sao liên hệ Văn phòng trường tư vấn tuyến xe hoặc tải App?',
   ],
   driver: [
     'Cách bật phát GPS thật ngoài đường và giữ sáng màn hình?',
-    'Tại sao nút Xuống xe bị khóa không bấm được?',
-    'Hướng dẫn gửi cảnh báo kẹt xe và kết thúc chuyến an toàn',
+    'Làm sao xem và phản hồi tin nhắn từ Phụ huynh hay gọi Admin?',
+    'Hướng dẫn gửi cảnh báo kẹt xe và kết thúc chuyến lưu lịch sử',
   ],
   parent: [
     'Xe buýt đang cách trạm đón của con bao xa và khi nào tới?',
-    'Con tôi hiện đã lên xe hay còn chờ đón?',
-    'Huy hiệu Trực tuyến / Tín hiệu chậm / Mất tín hiệu có nghĩa là gì?',
+    'Cách nhắn xin nghỉ xe hoặc báo người đón thay cho Tài xế/Admin?',
+    'Làm sao xem lại tuyến đường xe chở con đã đi hôm nay?',
   ],
   admin: [
-    'Kiểm tra nhanh tình trạng đội xe và sự cố đang mở',
-    'Cách thêm trạm dừng mới bằng cách chấm trực tiếp trên bản đồ?',
-    'Hướng dẫn tạo và chia sẻ Mã QR cho điện thoại tài xế',
+    'Hướng dẫn duyệt hồ sơ đăng ký Phụ huynh và phân công xe cho Tài xế',
+    'Kiểm tra nhanh tình trạng đội xe, sự cố và phiếu hỗ trợ đang mở',
+    'Cách thiết lập trạm trên bản đồ và tính ETA theo tốc độ đo?',
   ],
 };
 

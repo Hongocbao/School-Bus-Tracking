@@ -8,6 +8,14 @@
       ".read": true,
       ".write": true
     },
+    "userAccounts": {
+      ".read": true,
+      ".write": true
+    },
+    "supportTickets": {
+      ".read": true,
+      ".write": true
+    },
     "buses": {
       "$busId": {
         "live": {

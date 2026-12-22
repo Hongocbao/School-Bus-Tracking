@@ -40,6 +40,8 @@ export function TopNav() {
     canInstallPwa,
     installPwa,
     snapshot,
+    pendingAccountsCount,
+    openSupportCount,
   } = useTracking();
 
   const [confirmReset, setConfirmReset] = useState(false);
@@ -53,6 +55,8 @@ export function TopNav() {
   const openIncidents = snapshot.incidents.filter(
     (i) => i.status === 'open'
   ).length;
+  const adminAttentionCount =
+    openIncidents + pendingAccountsCount + openSupportCount;
 
   const role = session?.role ?? null;
   const roleMeta = role ? ROLE_META[role] : null;
@@ -92,7 +96,7 @@ export function TopNav() {
             matchPath: '/admin',
             label: 'Bảng điều khiển Admin',
             icon: ShieldCheck,
-            badge: openIncidents,
+            badge: adminAttentionCount,
           },
           {
             href: '/track?bus=BUS-01',

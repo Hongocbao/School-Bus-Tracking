@@ -61,6 +61,7 @@ import {
 import { extractFieldErrors, incidentFormSchema } from '@/lib/validators';
 import { BusMap } from '@/components/map/BusMap';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { ContactSupportPanel } from '@/components/support/ContactSupportPanel';
 import {
   formatCompassDirection,
   generateTripId,
@@ -131,6 +132,7 @@ export function DriverApp() {
   const { session } = useAuth();
   const {
     snapshot,
+    supportTickets,
     simRunning,
     simSpeed,
     simTargetBusId,
@@ -159,6 +161,9 @@ export function DriverApp() {
   }, [session?.busId, session?.displayName, snapshot.buses]);
 
   const [activeTab, setActiveTab] = useState<DriverTab>('trip');
+  const [supportSubTab, setSupportSubTab] = useState<'incident' | 'contact'>(
+    'contact'
+  );
   const [confirmEndTrip, setConfirmEndTrip] = useState(false);
 
   // Trạng thái phát GPS thật ngoài đường + Wake Lock + Lọc nhiễu
@@ -234,6 +239,14 @@ export function DriverApp() {
   const busIncidents = useMemo(
     () => snapshot.incidents.filter((i) => i.busId === bus?.id),
     [snapshot.incidents, bus?.id]
+  );
+
+  const openDriverMessagesCount = useMemo(
+    () =>
+      supportTickets.filter(
+        (t) => t.busId === bus?.id && t.target === 'driver' && t.status !== 'resolved'
+      ).length,
+    [supportTickets, bus?.id]
   );
 
   // Kiểm tra HTTPS và Wake Lock API trên trình duyệt
@@ -1416,13 +1429,45 @@ export function DriverApp() {
         </div>
       )}
 
-      {/* TAB 4: GỬI CẢNH BÁO SỰ CỐ */}
+      {/* TAB 4: SỰ CỐ KHẨN CẤP & LIÊN HỆ ADMIN / PHỤ HUYNH */}
       {activeTab === 'incident' && (
         <div className="space-y-4">
-          <form
-            onSubmit={(e) => void handleIncidentSubmit(e)}
-            className="space-y-4 rounded-2xl border border-rose-200 bg-white p-5 shadow-2xs"
-          >
+          <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setSupportSubTab('contact')}
+              className={cn(
+                'rounded-xl py-2.5 transition',
+                supportSubTab === 'contact'
+                  ? 'bg-slate-900 text-amber-400 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              Liên hệ Admin &amp; PH{' '}
+              {openDriverMessagesCount > 0 ? `(${openDriverMessagesCount})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSupportSubTab('incident')}
+              className={cn(
+                'rounded-xl py-2.5 transition',
+                supportSubTab === 'incident'
+                  ? 'bg-rose-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              Báo cáo sự cố khẩn
+            </button>
+          </div>
+
+          {supportSubTab === 'contact' ? (
+            <ContactSupportPanel mode="driver" bus={bus} />
+          ) : (
+            <>
+              <form
+                onSubmit={(e) => void handleIncidentSubmit(e)}
+                className="space-y-4 rounded-2xl border border-rose-200 bg-white p-5 shadow-2xs"
+              >
             <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
                 <AlertTriangle className="h-5 w-5" />
@@ -1608,6 +1653,8 @@ export function DriverApp() {
               </div>
             </div>
           )}
+            </>
+          )}
         </div>
       )}
 
@@ -1626,7 +1673,12 @@ export function DriverApp() {
               badge: countWaiting,
             },
             { id: 'map', label: 'Bản đồ', icon: MapIcon },
-            { id: 'incident', label: 'Sự cố', icon: AlertTriangle },
+            {
+              id: 'incident',
+              label: 'Hỗ trợ / Sự cố',
+              icon: AlertTriangle,
+              badge: openDriverMessagesCount,
+            },
           ].map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

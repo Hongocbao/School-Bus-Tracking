@@ -301,3 +301,96 @@ export interface IncidentFormInput {
   description: string;
   locationName: string;
 }
+
+// ============================================================================
+// ĐĂNG KÝ TÀI KHOẢN & DUYỆT HỒ SƠ (Phụ huynh / Tài xế -> Admin duyệt)
+// ============================================================================
+export type AccountApprovalStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'suspended';
+
+export type DriverLicenseClass = 'B2' | 'C' | 'D' | 'E';
+
+export interface ParentRegistrationProfile {
+  address: string;
+  studentFullName: string;
+  studentGrade: string;
+  studentCode?: string;
+  preferredRouteId: string;
+  preferredStopId: string;
+  notes?: string;
+}
+
+export interface DriverRegistrationProfile {
+  nationalId: string; // CCCD 12 số
+  licenseNumber: string; // Số GPLX
+  licenseClass: DriverLicenseClass;
+  yearsExperience: number;
+  proposedPlateNumber?: string;
+  address: string;
+  notes?: string;
+}
+
+export interface RegisteredAccount {
+  id: string;
+  username: string;
+  email: string;
+  password: string;
+  displayName: string;
+  phone: string;
+  role: 'driver' | 'parent';
+  status: AccountApprovalStatus;
+  createdAt: string;
+  reviewedAt: string | null;
+  reviewedBy: string | null;
+  rejectionReason: string | null;
+  /** ID xe được Admin phân công khi phê duyệt Tài xế */
+  busId?: string;
+  /** Danh sách ID học sinh gắn với Phụ huynh sau khi Admin phê duyệt */
+  studentIds?: string[];
+  parentProfile?: ParentRegistrationProfile;
+  driverProfile?: DriverRegistrationProfile;
+}
+
+// ============================================================================
+// LIÊN HỆ, HỖ TRỢ & TƯ VẤN TRỰC TUYẾN (Phụ huynh / Tài xế / Khách <-> Admin / Tài xế)
+// ============================================================================
+export type SupportTicketStatus = 'open' | 'in_progress' | 'resolved';
+export type SupportTicketTarget = 'admin' | 'driver';
+export type SupportTicketCategory =
+  | 'leave_request'
+  | 'pickup_change'
+  | 'route_consult'
+  | 'driver_support'
+  | 'registration_help'
+  | 'feedback_urgent';
+
+export interface SupportReply {
+  id: string;
+  senderName: string;
+  senderRole: UserRole | 'guest';
+  message: string;
+  createdAt: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  senderRole: UserRole | 'guest';
+  senderName: string;
+  senderPhone: string;
+  senderEmail?: string;
+  target: SupportTicketTarget;
+  busId: string | null;
+  busPlate?: string;
+  studentId?: string;
+  studentName?: string;
+  category: SupportTicketCategory;
+  subject: string;
+  message: string;
+  status: SupportTicketStatus;
+  createdAt: string;
+  updatedAt: string;
+  replies: SupportReply[];
+}

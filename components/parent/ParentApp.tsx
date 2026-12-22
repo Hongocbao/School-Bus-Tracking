@@ -14,7 +14,6 @@ import {
   MapPin,
   Navigation,
   Pause,
-  Phone,
   Play,
   School,
   ShieldCheck,
@@ -32,12 +31,12 @@ import {
 } from '@/services';
 import { SCHOOL_INFO } from '@/data/mock';
 import { BusMap } from '@/components/map/BusMap';
+import { ContactSupportPanel } from '@/components/support/ContactSupportPanel';
 import { Bus, LiveGpsPayload } from '@/types';
 import {
   ATTENDANCE_STATUS_META,
   BUS_STATUS_META,
   cn,
-  formatPhone,
   formatRelativeMinutes,
   formatTime,
   INCIDENT_SEVERITY_META,
@@ -667,7 +666,7 @@ export function ParentApp() {
           {bus && (
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Thông tin xe chở con & Tài xế
+                Thông tin xe chở con &amp; Tài xế
               </h3>
               <div className="mt-3 flex items-center justify-between">
                 <div>
@@ -695,16 +694,11 @@ export function ParentApp() {
                   </span>
                 </div>
               </div>
-
-              <a
-                href={`tel:${bus.driverPhone}`}
-                className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-700"
-              >
-                <Phone className="h-4 w-4" />
-                <span>Gọi tài xế ({formatPhone(bus.driverPhone)})</span>
-              </a>
             </div>
           )}
+
+          {/* Trung tâm Liên hệ Tài xế & Tư vấn Văn phòng Admin */}
+          <ContactSupportPanel mode="parent" bus={bus ?? null} student={student} />
 
           {/* Timeline các trạm dừng kèm ước lượng ETA theo tốc độ đo */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">

@@ -9,6 +9,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Headphones,
   Lock,
   Mail,
   QrCode,
@@ -16,6 +17,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  UserPlus,
   Users,
   Wifi,
 } from 'lucide-react';
@@ -33,6 +35,8 @@ import { UserRole } from '@/types';
 import { cn } from '@/lib/utils';
 import { Modal } from '@/components/ui/Modal';
 import { QrSharePanel } from '@/components/qr/QrSharePanel';
+import { RegisterAccountForm } from './RegisterAccountForm';
+import { ContactSupportPanel } from '@/components/support/ContactSupportPanel';
 
 const ROLE_TABS: {
   role: UserRole;
@@ -77,6 +81,7 @@ export function LoginPortal() {
       : 'driver';
 
   const [selectedRole, setSelectedRole] = useState<UserRole>(initialRole);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [identifier, setIdentifier] = useState<string>(
     () => findDemoAccountByRole(initialRole).email
   );
@@ -84,6 +89,7 @@ export function LoginPortal() {
   const [showPassword, setShowPassword] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
+  const [consultOpen, setConsultOpen] = useState(false);
 
   // Nếu đã đăng nhập, tự động chuyển thẳng vào trang theo vai trò
   useEffect(() => {
@@ -200,154 +206,226 @@ export function LoginPortal() {
 
       {/* Main Centered Auth Card */}
       <div className="mx-auto my-6 grid w-full max-w-5xl grid-cols-1 items-stretch gap-6 lg:my-8 lg:grid-cols-12">
-        {/* Cột trái: Form đăng nhập theo vai trò */}
+        {/* Cột trái: Form đăng nhập / đăng ký theo vai trò */}
         <div className="flex flex-col justify-between rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8 lg:col-span-7">
           <div>
-            <div className="mb-5">
+            {/* Thanh chuyển chế độ Đăng nhập / Đăng ký Phụ huynh & Tài xế */}
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-[11px] font-bold text-amber-900 ring-1 ring-amber-200/80">
                 <Sparkles className="h-3.5 w-3.5 text-amber-600" />
                 Cổng truy cập tập trung theo vai trò
               </span>
-              <h1 className="mt-2.5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-                Đăng nhập hệ thống
-              </h1>
-              <p className="mt-1 text-sm text-slate-500">
-                Chọn vai trò của bạn để vào đúng giao diện Tài xế, Phụ huynh hoặc Quản trị viên.
-              </p>
-            </div>
 
-            {/* 3 Tab Vai Trò */}
-            <div
-              role="tablist"
-              aria-label="Chọn vai trò đăng nhập"
-              className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-100 p-1.5"
-            >
-              {ROLE_TABS.map((tab) => {
-                const Icon = tab.icon;
-                const active = selectedRole === tab.role;
-                return (
-                  <button
-                    key={tab.role}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => handleSelectRoleTab(tab.role)}
-                    className={cn(
-                      'flex flex-col items-center justify-center rounded-xl px-2 py-2.5 text-center transition sm:py-3',
-                      active
-                        ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
-                        : 'text-slate-600 hover:text-slate-900'
-                    )}
-                  >
-                    <Icon
-                      className={cn(
-                        'h-5 w-5',
-                        active ? tab.accent : 'text-slate-500'
-                      )}
-                    />
-                    <span className="mt-1 text-xs font-extrabold sm:text-sm">
-                      {tab.title}
-                    </span>
-                    <span className="mt-0.5 hidden text-[10.5px] text-slate-500 sm:block">
-                      {tab.shortDesc}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Mô tả vai trò đang chọn */}
-            <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-              <strong className="text-slate-900">{activeMeta.label}:</strong>{' '}
-              {activeMeta.description}
-            </div>
-
-            {/* Form Email/Username + Password */}
-            <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-              <div>
-                <label
-                  htmlFor="login-identifier"
-                  className="mb-1.5 block text-xs font-bold text-slate-700"
+              <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('login')}
+                  className={cn(
+                    'rounded-lg px-3 py-1.5 transition',
+                    authMode === 'login'
+                      ? 'bg-slate-900 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  )}
                 >
-                  Tên đăng nhập hoặc Email
-                </label>
-                <div className="relative">
-                  <Mail className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="login-identifier"
-                    type="text"
-                    autoComplete="username"
-                    value={identifier}
-                    onChange={(e) => {
-                      setIdentifier(e.target.value);
-                      setFormError(null);
-                    }}
-                    placeholder={`VD: ${activeDemo.username} hoặc ${activeDemo.email}`}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-3 pr-4 pl-10 text-sm font-medium text-slate-900 outline-none transition focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-200"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="login-password"
-                  className="mb-1.5 block text-xs font-bold text-slate-700"
+                  Đăng nhập
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthMode('register')}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-lg px-3 py-1.5 transition',
+                    authMode === 'register'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  )}
                 >
-                  Mật khẩu
-                </label>
-                <div className="relative">
-                  <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="login-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      setFormError(null);
-                    }}
-                    placeholder="Nhập mật khẩu (demo: 123456)"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-3 pr-11 pl-10 text-sm font-medium text-slate-900 outline-none transition focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-200"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                    className="absolute top-1/2 right-2.5 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
-                </div>
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>Đăng ký tài khoản</span>
+                </button>
               </div>
+            </div>
 
-              {formError && (
+            {authMode === 'register' ? (
+              <div>
+                <h1 className="text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">
+                  Đăng ký hồ sơ Phụ huynh &amp; Tài xế
+                </h1>
+                <p className="mt-1 mb-4 text-xs text-slate-500 sm:text-sm">
+                  Điền đầy đủ hồ sơ thông tin để Quản trị viên nhà trường xác minh và kích hoạt tài khoản.
+                </p>
+                <RegisterAccountForm
+                  defaultRole={selectedRole === 'driver' ? 'driver' : 'parent'}
+                  onBackToLogin={(prefillEmail) => {
+                    setAuthMode('login');
+                    if (prefillEmail) {
+                      setIdentifier(prefillEmail);
+                      setPassword('');
+                    }
+                    setFormError(null);
+                  }}
+                  onOpenConsult={() => setConsultOpen(true)}
+                />
+              </div>
+            ) : (
+              <div>
+                <div className="mb-5">
+                  <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+                    Đăng nhập hệ thống
+                  </h1>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Chọn vai trò của bạn để vào đúng giao diện Tài xế, Phụ huynh hoặc Quản trị viên.
+                  </p>
+                </div>
+
+                {/* 3 Tab Vai Trò */}
                 <div
-                  role="alert"
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700"
+                  role="tablist"
+                  aria-label="Chọn vai trò đăng nhập"
+                  className="grid grid-cols-3 gap-2 rounded-2xl bg-slate-100 p-1.5"
                 >
-                  {formError}
+                  {ROLE_TABS.map((tab) => {
+                    const Icon = tab.icon;
+                    const active = selectedRole === tab.role;
+                    return (
+                      <button
+                        key={tab.role}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => handleSelectRoleTab(tab.role)}
+                        className={cn(
+                          'flex flex-col items-center justify-center rounded-xl px-2 py-2.5 text-center transition sm:py-3',
+                          active
+                            ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
+                            : 'text-slate-600 hover:text-slate-900'
+                        )}
+                      >
+                        <Icon
+                          className={cn(
+                            'h-5 w-5',
+                            active ? tab.accent : 'text-slate-500'
+                          )}
+                        />
+                        <span className="mt-1 text-xs font-extrabold sm:text-sm">
+                          {tab.title}
+                        </span>
+                        <span className="mt-0.5 hidden text-[10.5px] text-slate-500 sm:block">
+                          {tab.shortDesc}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
 
-              <button
-                type="submit"
-                className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-slate-800 active:scale-[0.99]"
-              >
-                <span>Đăng nhập vào trang {activeMeta.label}</span>
-                <ArrowRight className="h-4 w-4 text-amber-400" />
-              </button>
-            </form>
+                {/* Mô tả vai trò đang chọn */}
+                <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                  <strong className="text-slate-900">{activeMeta.label}:</strong>{' '}
+                  {activeMeta.description}
+                </div>
+
+                {/* Form Email/Username + Password */}
+                <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+                  <div>
+                    <label
+                      htmlFor="login-identifier"
+                      className="mb-1.5 block text-xs font-bold text-slate-700"
+                    >
+                      Tên đăng nhập hoặc Email
+                    </label>
+                    <div className="relative">
+                      <Mail className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input
+                        id="login-identifier"
+                        type="text"
+                        autoComplete="username"
+                        value={identifier}
+                        onChange={(e) => {
+                          setIdentifier(e.target.value);
+                          setFormError(null);
+                        }}
+                        placeholder={`VD: ${activeDemo.username} hoặc ${activeDemo.email}`}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-3 pr-4 pl-10 text-sm font-medium text-slate-900 outline-none transition focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-200"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="login-password"
+                      className="mb-1.5 block text-xs font-bold text-slate-700"
+                    >
+                      Mật khẩu
+                    </label>
+                    <div className="relative">
+                      <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input
+                        id="login-password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          setFormError(null);
+                        }}
+                        placeholder="Nhập mật khẩu (demo: 123456)"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-3 pr-11 pl-10 text-sm font-medium text-slate-900 outline-none transition focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-200"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                        className="absolute top-1/2 right-2.5 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {formError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700"
+                    >
+                      {formError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-slate-800 active:scale-[0.99]"
+                  >
+                    <span>Đăng nhập vào trang {activeMeta.label}</span>
+                    <ArrowRight className="h-4 w-4 text-amber-400" />
+                  </button>
+
+                  {/* Nút mở đăng ký Phụ huynh / Tài xế nổi bật */}
+                  <button
+                    type="button"
+                    onClick={() => setAuthMode('register')}
+                    className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs font-extrabold text-emerald-800 transition hover:bg-emerald-100/80"
+                  >
+                    <UserPlus className="h-4 w-4 text-emerald-600" />
+                    <span>Chưa có tài khoản? Đăng ký Phụ huynh / Tài xế ngay</span>
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
 
-          {/* Liên kết xem nhanh bản đồ công khai /track */}
+          {/* Liên kết tư vấn & xem nhanh bản đồ công khai /track */}
           <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4 text-xs">
-            <span className="text-slate-500">
-              Cần mở nhanh bản đồ GPS xe đang chạy?
-            </span>
+            <button
+              type="button"
+              onClick={() => setConsultOpen(true)}
+              className="inline-flex items-center gap-1.5 font-bold text-emerald-700 hover:text-emerald-800 hover:underline"
+            >
+              <Headphones className="h-3.5 w-3.5" />
+              <span>Liên hệ tư vấn tuyến &amp; duyệt hồ sơ</span>
+            </button>
             <Link
               href="/track?bus=BUS-01"
               className="inline-flex items-center gap-1.5 font-extrabold text-amber-700 hover:text-amber-800 hover:underline"
@@ -463,6 +541,20 @@ export function LoginPortal() {
         size="md"
       >
         <QrSharePanel compact />
+      </Modal>
+
+      <Modal
+        open={consultOpen}
+        onClose={() => setConsultOpen(false)}
+        title="Liên hệ Văn phòng trường & Tư vấn tuyến xe"
+        subtitle="Gọi trực tiếp Hotline hoặc gửi câu hỏi để Quản trị viên tư vấn tuyến, trạm đón và hỗ trợ duyệt hồ sơ."
+        size="md"
+      >
+        <ContactSupportPanel
+          mode="guest"
+          compact
+          onSuccess={() => setConsultOpen(false)}
+        />
       </Modal>
     </div>
   );

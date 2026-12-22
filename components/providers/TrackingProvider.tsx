@@ -9,27 +9,36 @@ import React, {
   useState,
 } from 'react';
 import {
+  accountService,
   buildCompletedTripRecord,
   gpsSimulator,
   liveGpsService,
   SimulationSpeed,
+  supportService,
   toLiveBusCode,
   trackingStore,
   tripHistoryService,
 } from '@/services';
 import {
+  AccountApprovalStatus,
   AttendanceStatus,
   BackendMode,
   BusFormInput,
   CompletedTripRecord,
   GpsTrailPoint,
   IncidentFormInput,
+  RegisteredAccount,
   RouteFormInput,
   StopFormInput,
   StudentFormInput,
+  SupportTicket,
+  SupportTicketCategory,
+  SupportTicketStatus,
+  SupportTicketTarget,
   ToastMessage,
   TrackingSnapshot,
   TripRecordSource,
+  UserRole,
 } from '@/types';
 import { generateId } from '@/lib/utils';
 
@@ -81,6 +90,58 @@ interface TrackingContextValue {
     source?: TripRecordSource;
   }) => Promise<CompletedTripRecord | null>;
   deleteTripRecord: (tripId: string) => Promise<void>;
+  // Đăng ký & Phê duyệt tài khoản (Phụ huynh / Tài xế -> Admin)
+  registeredAccounts: RegisteredAccount[];
+  pendingAccountsCount: number;
+  approveRegisteredAccount: (params: {
+    accountId: string;
+    reviewedBy: string;
+    routeIdOverride?: string;
+    stopIdOverride?: string;
+    assignBusId?: string;
+    createNewBus?: boolean;
+    newBusRouteId?: string | null;
+  }) => Promise<boolean>;
+  rejectRegisteredAccount: (
+    accountId: string,
+    reason: string,
+    reviewedBy: string
+  ) => Promise<void>;
+  setRegisteredAccountStatus: (
+    accountId: string,
+    status: AccountApprovalStatus,
+    reviewedBy: string
+  ) => Promise<void>;
+  deleteRegisteredAccount: (accountId: string) => Promise<void>;
+  // Liên hệ, Hỗ trợ & Tư vấn
+  supportTickets: SupportTicket[];
+  openSupportCount: number;
+  createSupportTicket: (input: {
+    senderRole: UserRole | 'guest';
+    senderName: string;
+    senderPhone: string;
+    senderEmail?: string;
+    target: SupportTicketTarget;
+    busId?: string | null;
+    busPlate?: string;
+    studentId?: string;
+    studentName?: string;
+    category: SupportTicketCategory;
+    subject: string;
+    message: string;
+  }) => Promise<SupportTicket>;
+  replySupportTicket: (params: {
+    ticketId: string;
+    senderName: string;
+    senderRole: UserRole | 'guest';
+    message: string;
+    nextStatus?: SupportTicketStatus;
+  }) => Promise<void>;
+  updateSupportTicketStatus: (
+    ticketId: string,
+    status: SupportTicketStatus
+  ) => Promise<void>;
+  deleteSupportTicket: (ticketId: string) => Promise<void>;
   markAttendance: (params: {
     studentId: string;
     busId: string;
@@ -118,6 +179,12 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
   const [tripRecords, setTripRecords] = useState<CompletedTripRecord[]>(() =>
     tripHistoryService.getTrips()
   );
+  const [registeredAccounts, setRegisteredAccounts] = useState<
+    RegisteredAccount[]
+  >(() => accountService.getAccounts());
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>(() =>
+    supportService.getTickets()
+  );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
@@ -149,6 +216,12 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
     });
     const unsubTrips = tripHistoryService.subscribe((next) => {
       setTripRecords(next);
+    });
+    const unsubAccounts = accountService.subscribe((next) => {
+      setRegisteredAccounts(next);
+    });
+    const unsubTickets = supportService.subscribe((next) => {
+      setSupportTickets(next);
     });
 
     if (typeof window !== 'undefined') {
@@ -204,6 +277,8 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
       unsubStore();
       unsubSim();
       unsubTrips();
+      unsubAccounts();
+      unsubTickets();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('beforeinstallprompt', handleInstallPrompt);
@@ -459,6 +534,214 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           title: 'Đã xóa bản ghi chuyến đi khỏi lịch sử',
         });
       },
+      registeredAccounts,
+      pendingAccountsCount: registeredAccounts.filter(
+        (a) => a.status === 'pending'
+      ).length,
+      approveRegisteredAccount: async ({
+        accountId,
+        reviewedBy,
+        routeIdOverride,
+        stopIdOverride,
+        assignBusId,
+        createNewBus,
+        newBusRouteId,
+      }) => {
+        const acc = accountService
+          .getAccounts()
+          .find((a) => a.id === accountId);
+        if (!acc) return false;
+
+        if (acc.role === 'parent') {
+          const prof = acc.parentProfile;
+          const snap = trackingStore.getSnapshot();
+          const chosenRouteId =
+            routeIdOverride ||
+            prof?.preferredRouteId ||
+            snap.routes[0]?.id ||
+            'route-01';
+          const stopsOnRoute = snap.stops.filter(
+            (s) => s.routeId === chosenRouteId
+          );
+          const chosenStopId =
+            stopIdOverride ||
+            (stopsOnRoute.some((s) => s.id === prof?.preferredStopId)
+              ? prof?.preferredStopId
+              : stopsOnRoute[0]?.id) ||
+            snap.stops[0]?.id ||
+            'stop-101';
+
+          const existingLinked = acc.studentIds?.filter((sid) =>
+            snap.students.some((s) => s.id === sid)
+          );
+          let studentIds = existingLinked ?? [];
+
+          if (studentIds.length === 0 && prof) {
+            const generatedCode =
+              prof.studentCode?.trim() ||
+              `HS2026-${String(snap.students.length + 11).padStart(2, '0')}`;
+            const createdStudent = await trackingStore.createStudent({
+              studentCode: generatedCode,
+              fullName: prof.studentFullName,
+              grade: prof.studentGrade,
+              parentName: acc.displayName,
+              parentPhone: acc.phone,
+              routeId: chosenRouteId,
+              stopId: chosenStopId,
+              attendanceStatus: 'waiting',
+              notes: prof.notes || `Địa chỉ đón: ${prof.address}`,
+            });
+            studentIds = [createdStudent.id];
+          }
+
+          await accountService.approveAccount({
+            id: acc.id,
+            reviewedBy,
+            studentIds,
+            routeIdOverride: chosenRouteId,
+            stopIdOverride: chosenStopId,
+          });
+
+          pushToast({
+            type: 'success',
+            title: `Đã phê duyệt Phụ huynh ${acc.displayName}`,
+            description: prof
+              ? `Đã liên kết hồ sơ bé ${prof.studentFullName} (${prof.studentGrade}) vào tuyến xe.`
+              : 'Tài khoản phụ huynh đã có thể đăng nhập hệ thống.',
+          });
+          return true;
+        }
+
+        // Phê duyệt Tài xế & phân công xe buýt
+        const snap = trackingStore.getSnapshot();
+        let targetBusId = assignBusId || acc.busId;
+        let assignedPlate = '';
+
+        if (createNewBus && acc.driverProfile?.proposedPlateNumber) {
+          const plate = acc.driverProfile.proposedPlateNumber.toUpperCase();
+          const createdBus = await trackingStore.createBus({
+            plateNumber: plate,
+            name: `Xe Sao Mai ${String(snap.buses.length + 1).padStart(2, '0')}`,
+            capacity: acc.driverProfile.licenseClass === 'E' ? 29 : 16,
+            driverName: acc.displayName,
+            driverPhone: acc.phone,
+            routeId: newBusRouteId ?? snap.routes[0]?.id ?? null,
+            status: 'idle',
+          });
+          targetBusId = createdBus.id;
+          assignedPlate = createdBus.plateNumber;
+        } else if (targetBusId) {
+          const bus = snap.buses.find((b) => b.id === targetBusId);
+          if (bus) {
+            assignedPlate = bus.plateNumber;
+            await trackingStore.updateBus(bus.id, {
+              plateNumber: bus.plateNumber,
+              name: bus.name,
+              capacity: bus.capacity,
+              driverName: acc.displayName,
+              driverPhone: acc.phone,
+              routeId: bus.routeId,
+              status: bus.status,
+            });
+          }
+        } else if (snap.buses[0]) {
+          targetBusId = snap.buses[0].id;
+          assignedPlate = snap.buses[0].plateNumber;
+        }
+
+        await accountService.approveAccount({
+          id: acc.id,
+          reviewedBy,
+          busId: targetBusId,
+        });
+
+        pushToast({
+          type: 'success',
+          title: `Đã phê duyệt Tài xế ${acc.displayName}`,
+          description: assignedPlate
+            ? `Đã phân công xe ${assignedPlate} cho tài xế. Tài xế có thể đăng nhập /driver ngay.`
+            : 'Tài khoản tài xế đã được kích hoạt.',
+        });
+        return true;
+      },
+      rejectRegisteredAccount: async (accountId, reason, reviewedBy) => {
+        const res = await accountService.rejectAccount(
+          accountId,
+          reason,
+          reviewedBy
+        );
+        if (res) {
+          pushToast({
+            type: 'warning',
+            title: `Đã từ chối hồ sơ ${res.displayName}`,
+            description: res.rejectionReason ?? undefined,
+          });
+        }
+      },
+      setRegisteredAccountStatus: async (accountId, status, reviewedBy) => {
+        const res = await accountService.setAccountStatus(
+          accountId,
+          status,
+          reviewedBy
+        );
+        if (res) {
+          pushToast({
+            type: 'info',
+            title:
+              status === 'suspended'
+                ? `Đã tạm khóa tài khoản ${res.displayName}`
+                : `Đã kích hoạt lại tài khoản ${res.displayName}`,
+          });
+        }
+      },
+      deleteRegisteredAccount: async (accountId) => {
+        await accountService.deleteAccount(accountId);
+        pushToast({
+          type: 'info',
+          title: 'Đã xóa hồ sơ tài khoản khỏi danh sách',
+        });
+      },
+      supportTickets,
+      openSupportCount: supportTickets.filter((t) => t.status !== 'resolved')
+        .length,
+      createSupportTicket: async (input) => {
+        const created = await supportService.createTicket(input);
+        pushToast({
+          type: 'success',
+          title: 'Đã gửi yêu cầu hỗ trợ thành công',
+          description:
+            input.target === 'driver'
+              ? 'Tin nhắn đã gửi trực tiếp đến Tài xế phụ trách và đồng bộ tới Quản trị viên.'
+              : 'Văn phòng điều hành (Admin) đã tiếp nhận và sẽ phản hồi sớm nhất.',
+        });
+        return created;
+      },
+      replySupportTicket: async (params) => {
+        const updated = await supportService.addReply(params);
+        if (updated) {
+          pushToast({
+            type: 'success',
+            title: 'Đã gửi phản hồi tư vấn thành công',
+          });
+        }
+      },
+      updateSupportTicketStatus: async (ticketId, status) => {
+        await supportService.updateStatus(ticketId, status);
+        pushToast({
+          type: 'success',
+          title:
+            status === 'resolved'
+              ? 'Đã đánh dấu hoàn tất yêu cầu hỗ trợ'
+              : 'Đã cập nhật trạng thái xử lý yêu cầu',
+        });
+      },
+      deleteSupportTicket: async (ticketId) => {
+        await supportService.deleteTicket(ticketId);
+        pushToast({
+          type: 'info',
+          title: 'Đã xóa phiếu yêu cầu hỗ trợ',
+        });
+      },
       markAttendance: async (params) => {
         const { log, error } = await trackingStore.markStudentAttendance(params);
         if (error || !log) {
@@ -530,6 +813,8 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
       ready,
       simState,
       tripRecords,
+      registeredAccounts,
+      supportTickets,
       startSimulation,
       stopSimulation,
       toggleSimulation,

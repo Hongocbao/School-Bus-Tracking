@@ -5,10 +5,12 @@ import {
   AlertTriangle,
   Bus,
   GraduationCap,
+  Headphones,
   History,
   Map,
   QrCode,
   Route,
+  UserCheck,
 } from 'lucide-react';
 import { useTracking } from '@/hooks/useTracking';
 import { cn } from '@/lib/utils';
@@ -17,20 +19,25 @@ import { BusManagement } from './BusManagement';
 import { RouteStopManagement } from './RouteStopManagement';
 import { StudentManagement } from './StudentManagement';
 import { IncidentManagement } from './IncidentManagement';
+import { AccountApprovalManagement } from './AccountApprovalManagement';
+import { SupportTicketManagement } from './SupportTicketManagement';
 import { QrSharePanel } from '@/components/qr/QrSharePanel';
 import { TripHistoryReplay } from '@/components/history/TripHistoryReplay';
 
 type AdminTab =
   | 'live'
   | 'history'
+  | 'approvals'
   | 'buses'
   | 'routes'
   | 'students'
   | 'incidents'
+  | 'support'
   | 'qr';
 
 export function AdminDashboard() {
-  const { snapshot, tripRecords } = useTracking();
+  const { snapshot, tripRecords, pendingAccountsCount, openSupportCount } =
+    useTracking();
   const [activeTab, setActiveTab] = useState<AdminTab>('live');
 
   const openIncidentsCount = snapshot.incidents.filter(
@@ -51,6 +58,13 @@ export function AdminDashboard() {
       icon: History,
       badge: tripRecords.length,
       badgeTone: 'neutral',
+    },
+    {
+      id: 'approvals',
+      label: 'Duyệt hồ sơ ĐK',
+      icon: UserCheck,
+      badge: pendingAccountsCount,
+      badgeTone: pendingAccountsCount > 0 ? 'danger' : 'neutral',
     },
     {
       id: 'buses',
@@ -79,6 +93,13 @@ export function AdminDashboard() {
       icon: AlertTriangle,
       badge: openIncidentsCount,
       badgeTone: 'danger',
+    },
+    {
+      id: 'support',
+      label: 'Hỗ trợ & Tư vấn',
+      icon: Headphones,
+      badge: openSupportCount,
+      badgeTone: openSupportCount > 0 ? 'danger' : 'neutral',
     },
     {
       id: 'qr',
@@ -155,10 +176,12 @@ export function AdminDashboard() {
         <section className="min-w-0 lg:col-span-9 xl:col-span-10">
           {activeTab === 'live' && <AdminLiveMonitor />}
           {activeTab === 'history' && <TripHistoryReplay embedded />}
+          {activeTab === 'approvals' && <AccountApprovalManagement />}
           {activeTab === 'buses' && <BusManagement />}
           {activeTab === 'routes' && <RouteStopManagement />}
           {activeTab === 'students' && <StudentManagement />}
           {activeTab === 'incidents' && <IncidentManagement />}
+          {activeTab === 'support' && <SupportTicketManagement />}
           {activeTab === 'qr' && (
             <div className="space-y-4">
               <div>

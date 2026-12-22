@@ -16,6 +16,7 @@ import {
   getRoleHomePath,
   ROLE_META,
 } from '@/lib/authAccounts';
+import { accountService } from '@/services';
 import { UserRole } from '@/types';
 import { useTracking } from '@/hooks/useTracking';
 
@@ -118,6 +119,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loginWithCredentials = useCallback(
     (identifier: string, password: string) => {
+      // 1. Kiểm tra tài khoản đăng ký (Phụ huynh / Tài xế) kèm trạng thái duyệt của Admin
+      const regResult = accountService.authenticateRegisteredAccount(
+        identifier,
+        password
+      );
+      if (regResult.matched) {
+        if (!regResult.account || regResult.error) {
+          return {
+            ok: false,
+            error: regResult.error ?? 'Đăng nhập không thành công.',
+          };
+        }
+        const reg = regResult.account;
+        const next: AuthSession = {
+          username: reg.username,
+          email: reg.email,
+          displayName: reg.displayName,
+          role: reg.role,
+          busId: reg.busId,
+          studentIds: reg.studentIds,
+          parentPhone: reg.phone,
+          loggedInAt: new Date().toISOString(),
+        };
+
+        setIsLoggingOut(false);
+        persistSession(next);
+        pushToast({
+          type: 'success',
+          title: `Chào mừng ${next.displayName}`,
+          description: `Đăng nhập thành công với vai trò ${ROLE_META[next.role].label}.`,
+        });
+        router.replace(getRoleHomePath(next.role));
+        return { ok: true, session: next };
+      }
+
+      // 2. Kiểm tra tài khoản Demo có sẵn (admin, driver01, parent01)
       const { account, error } = authenticateDemoAccount(identifier, password);
       if (!account || error) {
         return { ok: false, error: error ?? 'Đăng nhập không thành công.' };
