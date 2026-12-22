@@ -367,10 +367,17 @@ export default function BusMapInner({
     tileLayerRef.current.bringToBack();
   }, [tileMode]);
 
-  // 3. Click chọn tọa độ (khi bật pickMode)
+  // 3. Click chọn tọa độ (khi bật pickMode) + đổi con trỏ crosshair & cho phép nhấp xuyên qua marker/tuyến
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+
+    const container = map.getContainer();
+    const overlayPane = map.getPane('overlayPane');
+    const markerPane = map.getPane('markerPane');
+    container.style.cursor = pickMode ? 'crosshair' : '';
+    if (overlayPane) overlayPane.style.pointerEvents = pickMode ? 'none' : '';
+    if (markerPane) markerPane.style.pointerEvents = pickMode ? 'none' : '';
 
     const handleClick = (e: L.LeafletMouseEvent) => {
       if (pickMode && onPickCoordinate) {
@@ -383,6 +390,9 @@ export default function BusMapInner({
 
     map.on('click', handleClick);
     return () => {
+      container.style.cursor = '';
+      if (overlayPane) overlayPane.style.pointerEvents = '';
+      if (markerPane) markerPane.style.pointerEvents = '';
       map.off('click', handleClick);
     };
   }, [pickMode, onPickCoordinate]);
@@ -437,16 +447,20 @@ export default function BusMapInner({
           color: '#FFFFFF',
           weight: 8,
           opacity: 0.72,
+          interactive: false,
         }).addTo(routeGroup);
 
-        L.polyline(pts, {
+        const routeLine = L.polyline(pts, {
           color: route.color,
           weight: 4.5,
           opacity: trailPoints.length > 1 ? 0.45 : 0.9,
           lineJoin: 'round',
-        })
-          .bindTooltip(`${route.code}: ${route.name}`, { sticky: true })
-          .addTo(routeGroup);
+          interactive: !pickMode,
+        });
+        if (!pickMode) {
+          routeLine.bindTooltip(`${route.code}: ${route.name}`, { sticky: true });
+        }
+        routeLine.addTo(routeGroup);
       }
     });
 
@@ -505,7 +519,7 @@ export default function BusMapInner({
         hasAutoFittedRef.current = true;
       }
     }
-  }, [routes, stops, students, highlightedStopId, buses, trailPoints]);
+  }, [routes, stops, students, highlightedStopId, buses, trailPoints, pickMode]);
 
   // 6. Vẽ vệt đường đi thực tế (Live GPS Trail Polyline)
   useEffect(() => {
@@ -525,19 +539,23 @@ export default function BusMapInner({
         opacity: 0.9,
         lineCap: 'round',
         lineJoin: 'round',
+        interactive: false,
       }).addTo(trailGroup);
 
-      L.polyline(coords, {
+      const trailLine = L.polyline(coords, {
         color: '#F59E0B',
         weight: 5,
         opacity: 0.95,
         lineCap: 'round',
         lineJoin: 'round',
-      })
-        .bindTooltip(`Vệt GPS thực tế (${trailPoints.length} điểm)`, {
+        interactive: !pickMode,
+      });
+      if (!pickMode) {
+        trailLine.bindTooltip(`Vệt GPS thực tế (${trailPoints.length} điểm)`, {
           sticky: true,
-        })
-        .addTo(trailGroup);
+        });
+      }
+      trailLine.addTo(trailGroup);
     }
 
     // Chấm xanh điểm xuất phát vệt đi
@@ -545,10 +563,11 @@ export default function BusMapInner({
     L.marker([first.lat, first.lng], {
       icon: createTrailStartIcon(),
       zIndexOffset: 250,
+      interactive: !pickMode,
     })
       .bindTooltip('Điểm bắt đầu vệt GPS', { direction: 'top', offset: [0, -8] })
       .addTo(trailGroup);
-  }, [trailPoints]);
+  }, [trailPoints, pickMode]);
 
   // 7. Vẽ vòng tròn độ chính xác GPS (Accuracy Circle)
   useEffect(() => {
@@ -569,6 +588,7 @@ export default function BusMapInner({
           weight: 1.5,
           fillColor: '#3B82F6',
           fillOpacity: 0.14,
+          interactive: false,
         }
       ).addTo(map);
     }
@@ -850,7 +870,7 @@ export default function BusMapInner({
 
       {/* Ghi chú chế độ chọn tọa độ */}
       {pickMode && (
-        <div className="absolute bottom-3 left-3 z-[400] flex items-center gap-2 rounded-xl border border-violet-300 bg-violet-950/90 px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
+        <div className="pointer-events-none absolute bottom-3 left-3 z-[400] flex items-center gap-2 rounded-xl border border-violet-300 bg-violet-950/90 px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
           <Crosshair className="h-4 w-4 text-violet-300" />
           <span>{pickHintText}</span>
         </div>

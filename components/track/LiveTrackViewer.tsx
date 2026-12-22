@@ -1093,6 +1093,7 @@ export function LiveTrackViewer() {
                 onClick={() => {
                   setTargetMode('map_pick');
                   setPickingTargetOnMap(true);
+                  setFollowBus(false);
                 }}
                 className={cn(
                   'rounded-lg py-1.5 transition',

@@ -62,7 +62,12 @@ export function InstallAppHub() {
     }
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       void navigator.serviceWorker.getRegistration().then((reg) => {
-        setSwActive(Boolean(reg?.active || reg?.installing || reg?.waiting));
+        if (reg?.active || reg?.installing || reg?.waiting) {
+          setSwActive(true);
+        }
+      });
+      void navigator.serviceWorker.ready.then(() => {
+        setSwActive(true);
       });
     }
   }, []);

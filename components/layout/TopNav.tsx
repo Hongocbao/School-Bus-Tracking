@@ -156,12 +156,6 @@ export function TopNav() {
                 label: 'Bản đồ GPS Live',
                 icon: Radio,
               },
-              {
-                href: '/install',
-                matchPath: '/install',
-                label: 'Tải App',
-                icon: Download,
-              },
             ];
 
   return (
