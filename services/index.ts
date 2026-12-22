@@ -7,3 +7,4 @@ export * from './accountService';
 export * from './supportService';
 export * from './routeFinderService';
 export * from './callService';
+export * from './roadRoutingService';

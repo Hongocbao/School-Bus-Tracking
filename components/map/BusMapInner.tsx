@@ -14,6 +14,7 @@ import {
   GeoPoint,
   GpsTrailPoint,
   IncidentAlert,
+  RouteAlternativePath,
   Stop,
   Student,
 } from '@/types';
@@ -52,6 +53,9 @@ export interface BusMapProps {
   pickHintText?: string;
   pickedPoint?: GeoPoint | null;
   onPickCoordinate?: (point: GeoPoint) => void;
+  /** Các tuyến đường phụ / dự phòng vẽ nét nhạt kiểu Google Maps */
+  alternativeRoutes?: RouteAlternativePath[];
+  onSelectAlternativeRoute?: (routeOptionId: string) => void;
   heightClassName?: string;
   className?: string;
 }
@@ -141,6 +145,27 @@ function createStopDivIcon(
   color: string,
   highlighted: boolean
 ) {
+  if (stop.isOrigin) {
+    return L.divIcon({
+      className: 'custom-origin-marker',
+      html: `
+        <div style="transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;">
+          <div style="width:34px;height:34px;border-radius:9999px;background:#059669;border:3px solid #FFFFFF;color:#FFFFFF;display:flex;align-items:center;justify-content:center;box-shadow:0 5px 14px rgba(5,150,105,0.42);">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+              <polygon points="6 4 20 12 6 20 6 4"/>
+            </svg>
+          </div>
+          <div style="margin-top:2px;padding:1px 6px;border-radius:999px;background:#065F46;color:#ECFDF5;font-size:9.5px;font-weight:800;white-space:nowrap;box-shadow:0 2px 6px rgba(15,23,42,0.25);">
+            Xuất bến
+          </div>
+        </div>
+      `,
+      iconSize: [0, 0],
+      iconAnchor: [0, 0],
+      popupAnchor: [0, -18],
+    });
+  }
+
   if (stop.isSchool) {
     return L.divIcon({
       className: 'custom-school-marker',
@@ -286,6 +311,8 @@ export default function BusMapInner({
   pickHintText = 'Nhấp trực tiếp lên bản đồ để lấy tọa độ trạm dừng',
   pickedPoint = null,
   onPickCoordinate,
+  alternativeRoutes = [],
+  onSelectAlternativeRoute,
   heightClassName = 'h-[480px]',
   className,
 }: BusMapProps) {
@@ -441,6 +468,61 @@ export default function BusMapInner({
 
     const routeColorMap = new Map<string, string>();
 
+    // 5A. Vẽ trước các TUYẾN ĐƯỜNG PHỤ (nét nhạt, đứt đoạn kiểu Google Maps) nằm bên dưới tuyến chính
+    const allAltPaths: RouteAlternativePath[] = [];
+    const seenAltIds = new Set<string>();
+    for (const alt of alternativeRoutes) {
+      if (alt?.waypoints?.length >= 2 && !seenAltIds.has(alt.id)) {
+        seenAltIds.add(alt.id);
+        allAltPaths.push(alt);
+      }
+    }
+    for (const route of routes) {
+      for (const alt of route.alternativePaths ?? []) {
+        if (alt?.waypoints?.length >= 2 && !seenAltIds.has(alt.id)) {
+          seenAltIds.add(alt.id);
+          allAltPaths.push(alt);
+        }
+      }
+    }
+
+    allAltPaths.forEach((alt) => {
+      const altPts: [number, number][] = alt.waypoints.map((p) => [p.lat, p.lng]);
+      // Viền trắng mờ tạo chiều sâu kiểu Google Maps
+      L.polyline(altPts, {
+        color: '#FFFFFF',
+        weight: 8,
+        opacity: 0.55,
+        lineJoin: 'round',
+        lineCap: 'round',
+        interactive: false,
+      }).addTo(routeGroup);
+
+      const altLine = L.polyline(altPts, {
+        color: '#64748B',
+        weight: 4.5,
+        opacity: 0.52,
+        dashArray: '8 7',
+        lineJoin: 'round',
+        lineCap: 'round',
+        interactive: !pickMode,
+      });
+
+      if (!pickMode) {
+        altLine.bindTooltip(
+          `${alt.label} • ${alt.distanceKm} km (~${alt.durationMin}p) — ${alt.summary}${
+            onSelectAlternativeRoute ? ' (Nhấp để chọn làm tuyến chính)' : ''
+          }`,
+          { sticky: true }
+        );
+        if (onSelectAlternativeRoute) {
+          altLine.on('click', () => onSelectAlternativeRoute(alt.id));
+        }
+      }
+      altLine.addTo(routeGroup);
+    });
+
+    // 5B. Vẽ TUYẾN ĐƯỜNG CHÍNH (nét đậm, sắc nét nổi bật lên trên)
     routes.forEach((route) => {
       routeColorMap.set(route.id, route.color);
       const pts: [number, number][] =
@@ -454,20 +536,26 @@ export default function BusMapInner({
       if (pts.length >= 2) {
         L.polyline(pts, {
           color: '#FFFFFF',
-          weight: 8,
-          opacity: 0.72,
+          weight: 9.5,
+          opacity: 0.9,
+          lineJoin: 'round',
+          lineCap: 'round',
           interactive: false,
         }).addTo(routeGroup);
 
         const routeLine = L.polyline(pts, {
           color: route.color,
-          weight: 4.5,
-          opacity: trailPoints.length > 1 ? 0.45 : 0.9,
+          weight: 5.5,
+          opacity: trailPoints.length > 1 ? 0.52 : 0.96,
           lineJoin: 'round',
+          lineCap: 'round',
           interactive: !pickMode,
         });
         if (!pickMode) {
-          routeLine.bindTooltip(`${route.code}: ${route.name}`, { sticky: true });
+          routeLine.bindTooltip(
+            `Tuyến chính • ${route.code}: ${route.name}`,
+            { sticky: true }
+          );
         }
         routeLine.addTo(routeGroup);
       }
@@ -480,16 +568,38 @@ export default function BusMapInner({
 
       const marker = L.marker([stop.lat, stop.lng], {
         icon: createStopDivIcon(stop, color, isHighlighted),
-        zIndexOffset: isHighlighted ? 450 : stop.isSchool ? 400 : 200,
+        zIndexOffset: isHighlighted
+          ? 450
+          : stop.isOrigin
+            ? 420
+            : stop.isSchool
+              ? 400
+              : 200,
       });
 
       const popupHtml = `
         <div style="padding:12px 14px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
             <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:${
-              stop.isSchool ? '#FEF3C7' : '#EFF6FF'
-            };color:${stop.isSchool ? '#92400E' : '#1D4ED8'};">
-              ${stop.isSchool ? 'Điểm đến: Trường học' : `Trạm số ${stop.orderIndex}`}
+              stop.isOrigin
+                ? '#D1FAE5'
+                : stop.isSchool
+                  ? '#FEF3C7'
+                  : '#EFF6FF'
+            };color:${
+              stop.isOrigin
+                ? '#065F46'
+                : stop.isSchool
+                  ? '#92400E'
+                  : '#1D4ED8'
+            };">
+              ${
+                stop.isOrigin
+                  ? 'Điểm xuất bến (Bắt đầu)'
+                  : stop.isSchool
+                    ? 'Điểm đích đến (Cuối tuyến)'
+                    : `Trạm số ${stop.orderIndex}`
+              }
             </span>
             <span style="font-size:11px;font-weight:600;color:#64748B;font-family:var(--font-mono),monospace;">${escapeHtml(
               stop.scheduledTime
@@ -528,7 +638,17 @@ export default function BusMapInner({
         hasAutoFittedRef.current = true;
       }
     }
-  }, [routes, stops, students, highlightedStopId, buses, trailPoints, pickMode]);
+  }, [
+    routes,
+    stops,
+    students,
+    highlightedStopId,
+    buses,
+    trailPoints,
+    pickMode,
+    alternativeRoutes,
+    onSelectAlternativeRoute,
+  ]);
 
   // 6. Vẽ vệt đường đi thực tế (Live GPS Trail Polyline)
   useEffect(() => {

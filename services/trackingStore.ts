@@ -17,6 +17,7 @@ import {
   GeoPoint,
   IncidentAlert,
   IncidentFormInput,
+  RouteAlternativePath,
   RouteFormInput,
   Stop,
   StopFormInput,
@@ -455,6 +456,8 @@ class TrackingStore {
     input: RouteFormInput,
     options?: {
       initialStops?: Omit<StopFormInput, 'routeId'>[];
+      waypoints?: GeoPoint[];
+      alternativePaths?: RouteAlternativePath[];
     }
   ): Promise<BusRoute> {
     const routeId = generateId('route');
@@ -474,6 +477,7 @@ class TrackingStore {
               lng: st.lng,
               orderIndex: idx + 1,
               scheduledTime: st.scheduledTime || input.startTime,
+              isOrigin: Boolean(st.isOrigin),
               isSchool: Boolean(st.isSchool),
             }))
         : [
@@ -486,25 +490,28 @@ class TrackingStore {
               lng: SCHOOL_INFO.lng,
               orderIndex: 1,
               scheduledTime: input.endTime,
+              isOrigin: false,
               isSchool: true,
             },
           ];
 
     const waypoints: GeoPoint[] =
-      createdStops.length >= 2
-        ? createdStops.map((s) => ({ lat: s.lat, lng: s.lng }))
-        : createdStops.length === 1
-          ? [
-              {
-                lat: Number((createdStops[0].lat - 0.008).toFixed(6)),
-                lng: Number((createdStops[0].lng - 0.008).toFixed(6)),
-              },
-              { lat: createdStops[0].lat, lng: createdStops[0].lng },
-            ]
-          : [
-              { lat: SCHOOL_INFO.lat - 0.012, lng: SCHOOL_INFO.lng - 0.012 },
-              { lat: SCHOOL_INFO.lat, lng: SCHOOL_INFO.lng },
-            ];
+      options?.waypoints && options.waypoints.length >= 2
+        ? options.waypoints
+        : createdStops.length >= 2
+          ? createdStops.map((s) => ({ lat: s.lat, lng: s.lng }))
+          : createdStops.length === 1
+            ? [
+                {
+                  lat: Number((createdStops[0].lat - 0.008).toFixed(6)),
+                  lng: Number((createdStops[0].lng - 0.008).toFixed(6)),
+                },
+                { lat: createdStops[0].lat, lng: createdStops[0].lng },
+              ]
+            : [
+                { lat: SCHOOL_INFO.lat - 0.012, lng: SCHOOL_INFO.lng - 0.012 },
+                { lat: SCHOOL_INFO.lat, lng: SCHOOL_INFO.lng },
+              ];
 
     const newRoute: BusRoute = {
       id: routeId,
@@ -517,6 +524,9 @@ class TrackingStore {
       endTime: input.endTime,
       isActive: input.isActive,
       waypoints,
+      ...(options?.alternativePaths && options.alternativePaths.length > 0
+        ? { alternativePaths: options.alternativePaths }
+        : {}),
     };
 
     this.snapshot = {
@@ -536,17 +546,18 @@ class TrackingStore {
     return newRoute;
   }
 
-  /** Cập nhật lộ trình polyline chuẩn của tuyến từ vệt GPS chạy thực tế ngoài đường */
+  /** Cập nhật lộ trình polyline chuẩn của tuyến từ đường bám phố OSRM hoặc vệt GPS thực tế */
   public async updateRouteWaypoints(
     routeId: string,
-    waypoints: GeoPoint[]
+    waypoints: GeoPoint[],
+    alternativePaths?: RouteAlternativePath[]
   ): Promise<BusRoute | null> {
     if (waypoints.length < 2) return null;
     const existing = this.snapshot.routes.find((r) => r.id === routeId);
     if (!existing) return null;
 
-    // Giảm mật độ tối đa ~120 điểm để giữ mượt đường đi mà đồng bộ Firebase nhanh
-    const maxPts = 120;
+    // Giảm mật độ tối đa ~200 điểm để giữ mượt từng khúc cua đường phố mà đồng bộ Firebase nhanh
+    const maxPts = 200;
     const stride = waypoints.length > maxPts ? Math.ceil(waypoints.length / maxPts) : 1;
     const compact: GeoPoint[] = [];
     for (let i = 0; i < waypoints.length; i += stride) {
@@ -568,7 +579,11 @@ class TrackingStore {
       });
     }
 
-    const updated: BusRoute = { ...existing, waypoints: compact };
+    const updated: BusRoute = {
+      ...existing,
+      waypoints: compact,
+      ...(alternativePaths !== undefined ? { alternativePaths } : {}),
+    };
     this.snapshot = {
       ...this.snapshot,
       routes: this.snapshot.routes.map((r) => (r.id === routeId ? updated : r)),
@@ -675,6 +690,7 @@ class TrackingStore {
       lng: input.lng,
       orderIndex: input.orderIndex,
       scheduledTime: input.scheduledTime,
+      isOrigin: Boolean(input.isOrigin),
       isSchool: Boolean(input.isSchool),
     };
 
@@ -719,6 +735,7 @@ class TrackingStore {
       lng: input.lng,
       orderIndex: input.orderIndex,
       scheduledTime: input.scheduledTime,
+      isOrigin: Boolean(input.isOrigin),
       isSchool: Boolean(input.isSchool),
     };
 

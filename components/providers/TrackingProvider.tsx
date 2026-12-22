@@ -31,6 +31,7 @@ import {
   GpsTrailPoint,
   IncidentFormInput,
   RegisteredAccount,
+  RouteAlternativePath,
   RouteFormInput,
   Stop,
   StopFormInput,
@@ -69,12 +70,17 @@ interface TrackingContextValue {
   deleteBus: (id: string) => Promise<void>;
   createRoute: (
     input: RouteFormInput,
-    options?: { initialStops?: Omit<StopFormInput, 'routeId'>[] }
+    options?: {
+      initialStops?: Omit<StopFormInput, 'routeId'>[];
+      waypoints?: GeoPoint[];
+      alternativePaths?: RouteAlternativePath[];
+    }
   ) => Promise<BusRoute>;
   updateRoute: (id: string, input: RouteFormInput) => Promise<void>;
   updateRouteWaypoints: (
     routeId: string,
-    waypoints: GeoPoint[]
+    waypoints: GeoPoint[],
+    alternativePaths?: RouteAlternativePath[]
   ) => Promise<void>;
   deleteRoute: (id: string) => Promise<void>;
   createStop: (input: StopFormInput) => Promise<Stop>;
@@ -401,16 +407,21 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           title: 'Cập nhật tuyến đường thành công',
         });
       },
-      updateRouteWaypoints: async (routeId, waypoints) => {
+      updateRouteWaypoints: async (routeId, waypoints, alternativePaths) => {
         const updated = await trackingStore.updateRouteWaypoints(
           routeId,
-          waypoints
+          waypoints,
+          alternativePaths
         );
         if (updated) {
           pushToast({
             type: 'success',
-            title: 'Đã cập nhật lộ trình mẫu từ GPS thực tế',
-            description: `Tuyến ${updated.code} hiện sử dụng ${updated.waypoints.length} tọa độ thực tế đã ghi nhận.`,
+            title: 'Đã cập nhật lộ trình bám đường phố cho tuyến',
+            description: `Tuyến ${updated.code} đã lưu ${updated.waypoints.length} tọa độ đường chính${
+              alternativePaths && alternativePaths.length > 0
+                ? ` & ${alternativePaths.length} tuyến phụ dự phòng`
+                : ''
+            }.`,
           });
         }
       },

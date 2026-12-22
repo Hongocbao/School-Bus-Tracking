@@ -95,6 +95,7 @@ export const stopFormSchema = z.object({
   scheduledTime: z
     .string()
     .regex(timeRegex, 'Giờ dự kiến phải theo định dạng HH:mm (VD: 06:45)'),
+  isOrigin: z.boolean().optional(),
   isSchool: z.boolean().optional(),
 });
 

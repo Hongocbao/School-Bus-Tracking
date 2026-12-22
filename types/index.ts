@@ -59,6 +59,15 @@ export interface GpsFilterStats {
 
 export type LiveTransportMode = 'firebase' | 'demo_local';
 
+export interface RouteAlternativePath {
+  id: string;
+  label: string;
+  summary: string;
+  distanceKm: number;
+  durationMin: number;
+  waypoints: GeoPoint[];
+}
+
 export interface BusRoute {
   id: string;
   code: string;
@@ -69,6 +78,8 @@ export interface BusRoute {
   startTime: string; // HH:mm
   endTime: string;   // HH:mm
   waypoints: GeoPoint[];
+  /** Các phương án tuyến đường phụ / dự phòng (nét nhạt kiểu Google Maps) */
+  alternativePaths?: RouteAlternativePath[];
   isActive: boolean;
 }
 
@@ -81,6 +92,9 @@ export interface Stop {
   lng: number;
   orderIndex: number;
   scheduledTime: string; // HH:mm
+  /** Điểm bắt đầu xuất bến của chuyến xe */
+  isOrigin?: boolean;
+  /** Điểm đích đến cuối tuyến (trường học / điểm trả cuối) */
   isSchool?: boolean;
 }
 
@@ -278,6 +292,7 @@ export interface StopFormInput {
   lng: number;
   orderIndex: number;
   scheduledTime: string;
+  isOrigin?: boolean;
   isSchool?: boolean;
 }
 
