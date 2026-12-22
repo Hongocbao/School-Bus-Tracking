@@ -258,8 +258,8 @@ NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=1234567890
 NEXT_PUBLIC_FIREBASE_APP_ID=1:1234567890:web:abcdef123456
 ```
 
-### Bước 3: Deploy lên Cloudflare Workers (tên Worker ngắn gọn `sbus`, HTTPS tự động)
-1. Dự án đã cấu hình sẵn [`wrangler.jsonc`](./wrangler.jsonc) với tên Worker ngắn gọn `"name": "sbus"` và [`open-next.config.ts`](./open-next.config.ts).
+### Bước 3: Deploy lên Cloudflare Workers (tên miền ngắn gọn `https://bus.hutechvn.workers.dev`, HTTPS tự động)
+1. Dự án đã cấu hình sẵn [`wrangler.jsonc`](./wrangler.jsonc) với tên Worker ngắn gọn `"name": "bus"` và [`open-next.config.ts`](./open-next.config.ts).
 2. Trên Cloudflare Dashboard (hoặc qua Workers Builds), đặt Build command: `npm run cf:build`, Deploy command: `npx wrangler deploy`, và cấu hình 7 biến `NEXT_PUBLIC_FIREBASE_*` ở trên.
 3. **Test ngoài đường với 2 thiết bị:**
    - **Thiết bị 1 (Điện thoại di chuyển):** Quét **Mã QR** từ `/login` → đăng nhập `driver01` → bấm **Bắt đầu phát GPS thật ngoài đường** (tự động lọc nhiễu & giữ sáng màn hình).
