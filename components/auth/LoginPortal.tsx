@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import {
   ArrowRight,
   Bus,
+  Compass,
   Download,
   Eye,
   EyeOff,
@@ -75,14 +76,23 @@ export function LoginPortal() {
   const { canInstallPwa, installPwa, pushToast } = useTracking();
 
   const queryRole = searchParams.get('role');
+  const queryMode = searchParams.get('mode');
+  const queryRouteId = searchParams.get('routeId') ?? undefined;
+  const queryStopId = searchParams.get('stopId') ?? undefined;
+  const queryAddress = searchParams.get('address') ?? undefined;
+
   const initialRole: UserRole =
     queryRole === 'admin' || queryRole === 'driver' || queryRole === 'parent'
       ? queryRole
       : 'driver';
 
   const [selectedRole, setSelectedRole] = useState<UserRole>(initialRole);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [registerRole, setRegisterRole] = useState<'parent' | 'driver'>('parent');
+  const [authMode, setAuthMode] = useState<'login' | 'register'>(
+    queryMode === 'register' ? 'register' : 'login'
+  );
+  const [registerRole, setRegisterRole] = useState<'parent' | 'driver'>(
+    queryRole === 'driver' ? 'driver' : 'parent'
+  );
   const [identifier, setIdentifier] = useState<string>(
     () => findDemoAccountByRole(initialRole).email
   );
@@ -259,6 +269,9 @@ export function LoginPortal() {
                 </p>
                 <RegisterAccountForm
                   defaultRole={registerRole}
+                  initialRouteId={queryRouteId}
+                  initialStopId={queryStopId}
+                  initialAddress={queryAddress}
                   onBackToLogin={(prefillEmail) => {
                     setAuthMode('login');
                     if (prefillEmail) {
@@ -436,22 +449,29 @@ export function LoginPortal() {
             )}
           </div>
 
-          {/* Liên kết tư vấn & xem nhanh bản đồ công khai /track */}
+          {/* Liên kết tìm tuyến gần nhà, tư vấn & xem bản đồ công khai */}
           <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4 text-xs">
+            <Link
+              href="/find-route"
+              className="inline-flex items-center gap-1.5 font-extrabold text-blue-700 hover:text-blue-800 hover:underline"
+            >
+              <Compass className="h-3.5 w-3.5" />
+              <span>Tìm tuyến xe qua gần đường đón</span>
+            </Link>
             <button
               type="button"
               onClick={() => setConsultOpen(true)}
               className="inline-flex items-center gap-1.5 font-bold text-emerald-700 hover:text-emerald-800 hover:underline"
             >
               <Headphones className="h-3.5 w-3.5" />
-              <span>Liên hệ tư vấn tuyến &amp; duyệt hồ sơ</span>
+              <span>Tư vấn tuyến &amp; duyệt hồ sơ</span>
             </button>
             <Link
               href="/track?bus=BUS-01"
               className="inline-flex items-center gap-1.5 font-extrabold text-amber-700 hover:text-amber-800 hover:underline"
             >
               <Radio className="h-3.5 w-3.5 text-emerald-600" />
-              <span>Xem trực tiếp /track?bus=BUS-01</span>
+              <span>Xem Live /track</span>
             </Link>
           </div>
         </div>

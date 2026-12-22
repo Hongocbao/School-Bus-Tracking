@@ -66,9 +66,11 @@ export function buildRoleScopedScreenContext(params: {
   if (role === 'guest') {
     const shareLabel = pathname.startsWith('/track')
       ? 'Bản đồ xem nhanh (/track)'
-      : pathname.startsWith('/install')
-        ? 'Trang tải ứng dụng PWA (/install)'
-        : 'Trang Đăng nhập (/login)';
+      : pathname.startsWith('/find-route')
+        ? 'Tra cứu tuyến xe qua gần nhà (/find-route)'
+        : pathname.startsWith('/install')
+          ? 'Trang tải ứng dụng PWA (/install)'
+          : 'Trang Đăng nhập (/login)';
     return {
       route: pathname || '/login',
       pageTitle,

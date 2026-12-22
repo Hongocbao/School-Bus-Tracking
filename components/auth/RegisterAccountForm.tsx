@@ -6,6 +6,8 @@ import {
   BadgeCheck,
   Bus,
   CheckCircle2,
+  Clock,
+  Compass,
   Eye,
   EyeOff,
   FileText,
@@ -17,6 +19,7 @@ import {
   Phone,
   ShieldAlert,
   Smartphone,
+  Sparkles,
   User,
   Users,
 } from 'lucide-react';
@@ -27,18 +30,26 @@ import {
   extractFieldErrors,
   parentRegisterSchema,
 } from '@/lib/validators';
-import { accountService } from '@/services';
+import { accountService, findMatchingRoutesAndStops } from '@/services';
+import { Modal } from '@/components/ui/Modal';
+import { RoutePickupFinder } from '@/components/finder/RoutePickupFinder';
 import { DriverLicenseClass, RegisteredAccount } from '@/types';
 import { cn } from '@/lib/utils';
 
 interface RegisterAccountFormProps {
   defaultRole?: 'parent' | 'driver';
+  initialRouteId?: string;
+  initialStopId?: string;
+  initialAddress?: string;
   onBackToLogin: (prefillEmail?: string) => void;
   onOpenConsult?: () => void;
 }
 
 export function RegisterAccountForm({
   defaultRole = 'parent',
+  initialRouteId,
+  initialStopId,
+  initialAddress,
   onBackToLogin,
   onOpenConsult,
 }: RegisterAccountFormProps) {
@@ -61,17 +72,20 @@ export function RegisterAccountForm({
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [address, setAddress] = useState('');
+  const [address, setAddress] = useState(initialAddress ?? '');
   const [notes, setNotes] = useState('');
+  const [finderModalOpen, setFinderModalOpen] = useState(false);
 
   // Hồ sơ Phụ huynh + Học sinh
   const [studentFullName, setStudentFullName] = useState('');
   const [studentGrade, setStudentGrade] = useState('');
   const [studentCode, setStudentCode] = useState('');
   const [preferredRouteId, setPreferredRouteId] = useState(
-    snapshot.routes[0]?.id ?? 'route-01'
+    initialRouteId && snapshot.routes.some((r) => r.id === initialRouteId)
+      ? initialRouteId
+      : snapshot.routes[0]?.id ?? 'route-01'
   );
-  const [preferredStopId, setPreferredStopId] = useState('');
+  const [preferredStopId, setPreferredStopId] = useState(initialStopId ?? '');
 
   // Hồ sơ Tài xế hành nghề
   const [nationalId, setNationalId] = useState('');
@@ -94,6 +108,63 @@ export function RegisterAccountForm({
       setPreferredStopId(stopsForSelectedRoute[0].id);
     }
   }, [stopsForSelectedRoute, preferredStopId]);
+
+  // Gợi ý tuyến & trạm tự động ngay khi phụ huynh gõ địa chỉ/tên đường
+  const addressSuggestion = useMemo(() => {
+    if (role !== 'parent' || address.trim().length < 3) return null;
+    const matched = findMatchingRoutesAndStops({
+      routes: snapshot.routes,
+      stops: snapshot.stops,
+      buses: snapshot.buses,
+      students: snapshot.students,
+      userPoint: null,
+      addressQuery: address,
+      timeFrom: '06:00',
+      timeTo: '18:00',
+    });
+    const best = matched.find((m) => m.keywordMatched);
+    if (!best) return null;
+    if (
+      best.route.id === preferredRouteId &&
+      best.nearestStop.id === preferredStopId
+    ) {
+      return null;
+    }
+    return best;
+  }, [
+    role,
+    address,
+    snapshot.routes,
+    snapshot.stops,
+    snapshot.buses,
+    snapshot.students,
+    preferredRouteId,
+    preferredStopId,
+  ]);
+
+  // Thống kê nhanh khung giờ & chỗ trống của tuyến/trạm đang chọn
+  const selectedRouteSeatInfo = useMemo(() => {
+    const bus = snapshot.buses.find((b) => b.routeId === preferredRouteId);
+    const stop = stopsForSelectedRoute.find((s) => s.id === preferredStopId);
+    const used = snapshot.students.filter(
+      (s) => s.routeId === preferredRouteId
+    ).length;
+    const cap = bus?.capacity ?? 16;
+    const free = Math.max(0, cap - used);
+    return {
+      busPlate: bus?.plateNumber ?? 'Đang phân bổ',
+      scheduledTime: stop?.scheduledTime ?? '--:--',
+      stopName: stop?.name ?? '',
+      availableSeats: free,
+      capacity: cap,
+    };
+  }, [
+    snapshot.buses,
+    snapshot.students,
+    stopsForSelectedRoute,
+    preferredRouteId,
+    preferredStopId,
+  ]);
 
   const clearFieldError = (field: string) => {
     setErrors((prev) => {
@@ -331,7 +402,8 @@ export function RegisterAccountForm({
   }
 
   return (
-    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+    <>
+      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
       {/* Chọn loại tài khoản đăng ký (Chỉ Phụ huynh & Tài xế — không tự đăng ký Admin) */}
       <div>
         <p className="mb-1.5 text-xs font-bold text-slate-700">
@@ -580,10 +652,47 @@ export function RegisterAccountForm({
       {/* Nhóm 2: Hồ sơ chuyên biệt theo vai trò */}
       {role === 'parent' ? (
         <div className="space-y-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/40 p-3.5">
-          <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-800">
-            <GraduationCap className="h-4 w-4 text-emerald-600" />
-            <span>2. Hồ sơ Học sinh &amp; Đăng ký Tuyến / Trạm đón</span>
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-800">
+              <GraduationCap className="h-4 w-4 text-emerald-600" />
+              <span>2. Hồ sơ Học sinh &amp; Đăng ký Tuyến / Trạm đón</span>
+            </p>
+            <button
+              type="button"
+              onClick={() => setFinderModalOpen(true)}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-amber-400 hover:bg-slate-800"
+            >
+              <Compass className="h-3.5 w-3.5" />
+              <span>Tìm tuyến qua gần nhà &amp; giờ đón</span>
+            </button>
+          </div>
+
+          {/* Gợi ý tự động theo địa chỉ nhà vừa nhập */}
+          {addressSuggestion && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11.5px] text-amber-950">
+              <span className="flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                <span>
+                  Gợi ý khớp đường nhà bạn:{' '}
+                  <strong>{addressSuggestion.route.code}</strong> — Trạm{' '}
+                  <strong>{addressSuggestion.nearestStop.name}</strong> (
+                  {addressSuggestion.scheduledTime}, còn{' '}
+                  {addressSuggestion.availableSeats}/
+                  {addressSuggestion.capacity} chỗ)
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreferredRouteId(addressSuggestion.route.id);
+                  setPreferredStopId(addressSuggestion.nearestStop.id);
+                }}
+                className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+              >
+                Chọn ngay
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="sm:col-span-2">
@@ -726,6 +835,30 @@ export function RegisterAccountForm({
                 className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500"
               />
             </div>
+          </div>
+
+          {/* Tóm tắt giờ xe đi qua trạm & số chỗ trống có thể lên xe */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-[11.5px]">
+            <span className="flex items-center gap-1.5 text-slate-700">
+              <Clock className="h-3.5 w-3.5 text-amber-600" />
+              Xe <strong className="font-mono">{selectedRouteSeatInfo.busPlate}</strong>{' '}
+              qua trạm lúc{' '}
+              <strong className="font-mono text-amber-700">
+                {selectedRouteSeatInfo.scheduledTime}
+              </strong>
+            </span>
+            <span
+              className={cn(
+                'rounded-full px-2.5 py-0.5 font-bold',
+                selectedRouteSeatInfo.availableSeats > 0
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-rose-100 text-rose-700'
+              )}
+            >
+              {selectedRouteSeatInfo.availableSeats > 0
+                ? `Còn ${selectedRouteSeatInfo.availableSeats}/${selectedRouteSeatInfo.capacity} chỗ • Có thể lên xe`
+                : 'Tuyến tạm đầy chỗ'}
+            </span>
           </div>
         </div>
       ) : (
@@ -922,5 +1055,31 @@ export function RegisterAccountForm({
         </button>
       </div>
     </form>
+
+      <Modal
+        open={finderModalOpen}
+        onClose={() => setFinderModalOpen(false)}
+        title="Tìm chuyến xe đi qua gần đường đón & Khung giờ lên xe"
+        subtitle="Nhập tên đường, bật GPS hoặc chấm trực tiếp vị trí nhà lên bản đồ để chọn tuyến và trạm gần nhất."
+        size="xl"
+      >
+        <RoutePickupFinder
+          embedded
+          initialQuery={address}
+          onSelectRouteStop={({ routeId, stopId, addressLabel }) => {
+            setPreferredRouteId(routeId);
+            setPreferredStopId(stopId);
+            if (addressLabel && !address.trim()) {
+              setAddress(addressLabel);
+            }
+            setFinderModalOpen(false);
+            pushToast({
+              type: 'success',
+              title: 'Đã tự động điền Tuyến & Trạm đón gần nhà',
+            });
+          }}
+        />
+      </Modal>
+    </>
   );
 }

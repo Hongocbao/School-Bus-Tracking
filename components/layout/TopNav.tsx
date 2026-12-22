@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Bus,
+  Compass,
   Database,
   Download,
   History,
@@ -110,6 +111,12 @@ export function TopNav() {
             label: 'Lịch sử chuyến',
             icon: History,
           },
+          {
+            href: '/find-route',
+            matchPath: '/find-route',
+            label: 'Tìm tuyến gần nhà',
+            icon: Compass,
+          },
         ]
       : role === 'driver'
         ? [
@@ -152,8 +159,20 @@ export function TopNav() {
                 label: 'Lịch sử tuyến xe',
                 icon: History,
               },
+              {
+                href: '/find-route',
+                matchPath: '/find-route',
+                label: 'Tìm tuyến gần nhà',
+                icon: Compass,
+              },
             ]
           : [
+              {
+                href: '/find-route',
+                matchPath: '/find-route',
+                label: 'Tìm tuyến gần nhà',
+                icon: Compass,
+              },
               {
                 href: '/track?bus=BUS-01',
                 matchPath: '/track',
