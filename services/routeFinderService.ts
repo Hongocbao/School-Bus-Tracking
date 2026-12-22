@@ -19,6 +19,7 @@ export interface RouteMatchResult {
   matchLevel: 'excellent' | 'good' | 'far';
   matchLabel: string;
   keywordMatched: boolean;
+  keywordScore: number;
 }
 
 export interface GeocodedPlace {
@@ -253,7 +254,10 @@ export function findMatchingRoutesAndStops(params: {
   const fromMin = parseTimeToMinutes(timeFrom);
   const toMin = parseTimeToMinutes(timeTo);
   const normQuery = stripVietnameseAccents(addressQuery);
-  const queryTokens = normQuery.split(/\s+/).filter((t) => t.length >= 2);
+  const cleanTokensText = normQuery.replace(/[^a-z0-9\s]/g, ' ');
+  const queryTokens = cleanTokensText
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
 
   const results: RouteMatchResult[] = [];
 
@@ -279,6 +283,7 @@ export function findMatchingRoutesAndStops(params: {
     let bestStopDistKm = 0;
     let routeCorridorKm = 0;
     let keywordMatched = false;
+    let keywordScore = 0;
 
     if (userPoint) {
       let minDist = Infinity;
@@ -298,15 +303,22 @@ export function findMatchingRoutesAndStops(params: {
     }
 
     if (queryTokens.length > 0) {
-      let bestScore = -1;
+      let bestScore = 0;
+      const routeHay = stripVietnameseAccents(
+        `${route.name} ${route.description}`
+      );
       for (const st of pickupStops) {
-        const hay = stripVietnameseAccents(
-          `${st.name} ${st.address} ${route.name} ${route.description}`
-        );
-        const score = queryTokens.reduce(
-          (acc, tk) => (hay.includes(tk) ? acc + 1 : acc),
-          0
-        );
+        const stopHay = stripVietnameseAccents(`${st.name} ${st.address}`);
+        let score = 0;
+        for (const tk of queryTokens) {
+          if (stopHay.includes(tk)) score += 2;
+          else if (routeHay.includes(tk)) score += 1;
+        }
+        // Thưởng điểm cao khi tên trạm xuất hiện trọn vẹn trong chuỗi người dùng nhập
+        const normStopName = stripVietnameseAccents(st.name);
+        if (normStopName.length >= 4 && cleanTokensText.includes(normStopName)) {
+          score += 6;
+        }
         if (score > bestScore) {
           bestScore = score;
           if (!userPoint && score > 0) {
@@ -314,7 +326,8 @@ export function findMatchingRoutesAndStops(params: {
           }
         }
       }
-      keywordMatched = bestScore > 0;
+      keywordScore = bestScore;
+      keywordMatched = bestScore >= 2;
     }
 
     const stopMin = parseTimeToMinutes(bestStop.scheduledTime);
@@ -387,14 +400,18 @@ export function findMatchingRoutesAndStops(params: {
       matchLevel,
       matchLabel,
       keywordMatched,
+      keywordScore,
     });
   }
 
-  // Sắp xếp ưu tiên: Có thể lên xe -> khớp từ khóa -> gần nhất -> ít lệch giờ nhất
+  // Sắp xếp ưu tiên: Có thể lên xe -> khớp từ khóa mạnh nhất -> gần nhất -> ít lệch giờ nhất
   return results.sort((a, b) => {
     const rank = { excellent: 0, good: 1, far: 2 };
     if (rank[a.matchLevel] !== rank[b.matchLevel]) {
       return rank[a.matchLevel] - rank[b.matchLevel];
+    }
+    if (!userPoint && a.keywordScore !== b.keywordScore) {
+      return b.keywordScore - a.keywordScore;
     }
     if (a.keywordMatched !== b.keywordMatched) {
       return a.keywordMatched ? -1 : 1;

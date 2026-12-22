@@ -249,7 +249,7 @@ export function RoutePickupFinder({
   return (
     <div
       className={cn(
-        'space-y-5',
+        'w-full max-w-full space-y-5 overflow-x-hidden',
         !embedded && 'mx-auto max-w-[1520px] px-4 py-6 sm:px-6'
       )}
     >
@@ -387,7 +387,7 @@ export function RoutePickupFinder({
 
         {/* Bộ lọc Khung giờ muốn lên xe + Bán kính */}
         <div className="grid grid-cols-2 gap-2.5 border-t border-slate-100 pt-3 sm:grid-cols-4">
-          <div>
+          <div className="min-w-0">
             <label
               htmlFor="finder-time-from"
               className="mb-1 block text-[11px] font-bold text-slate-600"
@@ -399,11 +399,11 @@ export function RoutePickupFinder({
               type="time"
               value={timeFrom}
               onChange={(e) => setTimeFrom(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs font-bold text-slate-900 outline-none focus:border-amber-500 focus:bg-white"
+              className="w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900 outline-none focus:border-amber-500 focus:bg-white"
             />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label
               htmlFor="finder-time-to"
               className="mb-1 block text-[11px] font-bold text-slate-600"
@@ -415,11 +415,11 @@ export function RoutePickupFinder({
               type="time"
               value={timeTo}
               onChange={(e) => setTimeTo(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs font-bold text-slate-900 outline-none focus:border-amber-500 focus:bg-white"
+              className="w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900 outline-none focus:border-amber-500 focus:bg-white"
             />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label
               htmlFor="finder-radius"
               className="mb-1 block text-[11px] font-bold text-slate-600"
@@ -430,7 +430,7 @@ export function RoutePickupFinder({
               id="finder-radius"
               value={maxRadiusKm}
               onChange={(e) => setMaxRadiusKm(Number(e.target.value))}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-900 outline-none focus:border-amber-500"
+              className="w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-900 outline-none focus:border-amber-500"
             >
               <option value={0.5}>Trong 500 m</option>
               <option value={1}>Trong 1 km</option>
@@ -440,7 +440,7 @@ export function RoutePickupFinder({
             </select>
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label
               htmlFor="finder-shift"
               className="mb-1 block text-[11px] font-bold text-slate-600"
@@ -453,7 +453,7 @@ export function RoutePickupFinder({
               onChange={(e) =>
                 setShiftFilter(e.target.value as 'all' | RouteShift)
               }
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-900 outline-none focus:border-amber-500"
+              className="w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-900 outline-none focus:border-amber-500"
             >
               <option value="all">Tất cả ca</option>
               <option value="morning">Đón sáng đến trường</option>
@@ -466,17 +466,17 @@ export function RoutePickupFinder({
       {/* Bố cục chính: Bản đồ chấm điểm đón (Trái) + Danh sách chuyến phù hợp (Phải) */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         {/* Bản đồ OpenStreetMap */}
-        <div className="space-y-2.5 xl:col-span-7">
-          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-2xs">
+        <div className="min-w-0 space-y-2.5 xl:col-span-7">
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white p-3 shadow-2xs">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
-              <span className="flex items-center gap-1.5 font-bold text-slate-800">
-                <MapPin className="h-4 w-4 text-violet-600" />
-                <span className="truncate">
+              <span className="flex min-w-0 max-w-full items-start gap-1.5 font-bold text-slate-800 sm:items-center">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-violet-600 sm:mt-0" />
+                <span className="min-w-0 break-words">
                   Điểm đón đang kiểm tra: <strong>{pickedLabel}</strong>
                 </span>
               </span>
               {userPoint && (
-                <span className="font-mono text-[11px] text-slate-500">
+                <span className="shrink-0 font-mono text-[11px] text-slate-500">
                   {userPoint.lat.toFixed(5)}, {userPoint.lng.toFixed(5)}
                 </span>
               )}
@@ -507,8 +507,8 @@ export function RoutePickupFinder({
         </div>
 
         {/* Cột phải: Danh sách các tuyến đi qua gần nhất & có thể lên xe */}
-        <div className="space-y-3 xl:col-span-5">
-          <div className="flex items-center justify-between">
+        <div className="min-w-0 space-y-3 xl:col-span-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
               <Sparkles className="h-4 w-4 text-amber-500" />
               <span>
