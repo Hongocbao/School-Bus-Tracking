@@ -823,14 +823,19 @@ export function VoiceCallProvider({
     >
       {children}
 
-      {/* Bắt buộc display:block (vì <audio> không có controls mặc định là display:none trên Chrome/Safari) */}
-      <audio
-        ref={remoteAudioRef}
-        autoPlay
-        playsInline
-        style={{ display: 'block' }}
-        className="pointer-events-none fixed bottom-0 left-0 block h-px w-px opacity-0"
-      />
+      {/* Bắt buộc có controls bên trong khung 1px vô hình để vượt luật UA audio:not([controls]){display:none!important} */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed bottom-0 left-0 h-px w-px overflow-hidden opacity-0"
+      >
+        <audio
+          ref={remoteAudioRef}
+          autoPlay
+          playsInline
+          controls
+          className="block h-px w-px"
+        />
+      </div>
 
       {/* Thanh thông báo CUỘC GỌI ĐẾN nổi toàn hệ thống */}
       {incomingCall && !activeCall && (

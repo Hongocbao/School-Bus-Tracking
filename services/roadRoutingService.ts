@@ -433,7 +433,8 @@ async function queryOsrmMatch(
   const coordStr = anchors
     .map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`)
     .join(';');
-  const radiuses = anchors.map(() => '50').join(';');
+  // Public OSRM giới hạn bán kính khớp bản đồ <= 35m (vượt 40m+ trả 400 TooBig)
+  const radiuses = anchors.map(() => '30').join(';');
   const url = `${OSRM_MATCH_BASE}/${coordStr}?overview=full&geometries=geojson&gaps=ignore&tidy=true&radiuses=${radiuses}`;
 
   const controller = new AbortController();
