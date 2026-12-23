@@ -78,9 +78,13 @@ export function AccountApprovalManagement() {
   const [busAssignments, setBusAssignments] = useState<Record<string, string>>(
     {}
   );
+  const [driverRouteOverrides, setDriverRouteOverrides] = useState<
+    Record<string, string>
+  >({});
   const [createNewBusFlags, setCreateNewBusFlags] = useState<
     Record<string, boolean>
   >({});
+  const [approvingId, setApprovingId] = useState<string | null>(null);
 
   // Modal từ chối hồ sơ
   const [rejectingAccount, setRejectingAccount] =
@@ -121,46 +125,54 @@ export function AccountApprovalManagement() {
   const adminName = session?.displayName ?? 'Quản trị viên Hệ thống';
 
   const handleApprove = async (acc: RegisteredAccount) => {
-    if (acc.role === 'parent') {
-      const routeId =
-        routeOverrides[acc.id] ??
-        acc.parentProfile?.preferredRouteId ??
-        snapshot.routes[0]?.id;
-      const routeStops = snapshot.stops.filter(
-        (s) => s.routeId === routeId && !s.isSchool
-      );
-      const stopId =
-        stopOverrides[acc.id] ??
-        (routeStops.some((s) => s.id === acc.parentProfile?.preferredStopId)
-          ? acc.parentProfile?.preferredStopId
-          : routeStops[0]?.id);
+    if (approvingId) return;
+    setApprovingId(acc.id);
+    try {
+      if (acc.role === 'parent') {
+        const routeId =
+          routeOverrides[acc.id] ??
+          acc.parentProfile?.preferredRouteId ??
+          snapshot.routes[0]?.id;
+        const routeStops = snapshot.stops.filter(
+          (s) => s.routeId === routeId && !s.isSchool
+        );
+        const stopId =
+          stopOverrides[acc.id] ??
+          (routeStops.some((s) => s.id === acc.parentProfile?.preferredStopId)
+            ? acc.parentProfile?.preferredStopId
+            : routeStops[0]?.id);
+
+        await approveRegisteredAccount({
+          accountId: acc.id,
+          reviewedBy: adminName,
+          routeIdOverride: routeId,
+          stopIdOverride: stopId,
+        });
+        return;
+      }
+
+      const defaultCreateNew = Boolean(acc.driverProfile?.proposedPlateNumber);
+      const createNew =
+        createNewBusFlags[acc.id] !== undefined
+          ? Boolean(
+              createNewBusFlags[acc.id] && acc.driverProfile?.proposedPlateNumber
+            )
+          : defaultCreateNew;
+      const busId =
+        busAssignments[acc.id] ?? acc.busId ?? snapshot.buses[0]?.id;
+      const chosenDriverRouteId =
+        driverRouteOverrides[acc.id] ?? snapshot.routes[0]?.id ?? null;
 
       await approveRegisteredAccount({
         accountId: acc.id,
         reviewedBy: adminName,
-        routeIdOverride: routeId,
-        stopIdOverride: stopId,
+        assignBusId: createNew ? undefined : busId,
+        createNewBus: createNew,
+        newBusRouteId: chosenDriverRouteId,
       });
-      return;
+    } finally {
+      setApprovingId(null);
     }
-
-    const defaultCreateNew = Boolean(acc.driverProfile?.proposedPlateNumber);
-    const createNew =
-      createNewBusFlags[acc.id] !== undefined
-        ? Boolean(
-            createNewBusFlags[acc.id] && acc.driverProfile?.proposedPlateNumber
-          )
-        : defaultCreateNew;
-    const busId =
-      busAssignments[acc.id] ?? acc.busId ?? snapshot.buses[0]?.id;
-
-    await approveRegisteredAccount({
-      accountId: acc.id,
-      reviewedBy: adminName,
-      assignBusId: createNew ? undefined : busId,
-      createNewBus: createNew,
-      newBusRouteId: snapshot.routes[0]?.id ?? null,
-    });
   };
 
   const handleConfirmReject = async (e: React.FormEvent) => {
@@ -639,6 +651,34 @@ export function AccountApprovalManagement() {
                                       </span>
                                     </label>
                                   )}
+
+                                  {willCreateNew && snapshot.routes.length > 0 && (
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                                        Tuyến đường phân công cho xe mới
+                                      </label>
+                                      <select
+                                        value={
+                                          driverRouteOverrides[acc.id] ??
+                                          snapshot.routes[0]?.id ??
+                                          ''
+                                        }
+                                        onChange={(e) =>
+                                          setDriverRouteOverrides((p) => ({
+                                            ...p,
+                                            [acc.id]: e.target.value,
+                                          }))
+                                        }
+                                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-900"
+                                      >
+                                        {snapshot.routes.map((r) => (
+                                          <option key={r.id} value={r.id}>
+                                            {r.code} — {r.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
                                 </>
                               );
                             })()}
@@ -679,14 +719,17 @@ export function AccountApprovalManagement() {
 
                     <button
                       type="button"
+                      disabled={approvingId === acc.id}
                       onClick={() => void handleApprove(acc)}
-                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-emerald-700"
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2 text-xs font-extrabold text-white shadow-xs transition hover:bg-emerald-700 disabled:opacity-60"
                     >
                       <CheckCircle2 className="h-4 w-4" />
                       <span>
-                        {isParent
-                          ? 'Phê duyệt & Tạo hồ sơ Học sinh'
-                          : 'Phê duyệt & Phân công xe'}
+                        {approvingId === acc.id
+                          ? 'Đang duyệt & đồng bộ Firebase...'
+                          : isParent
+                            ? 'Phê duyệt & Tạo hồ sơ Học sinh'
+                            : 'Phê duyệt & Phân công xe'}
                       </span>
                     </button>
                   </div>

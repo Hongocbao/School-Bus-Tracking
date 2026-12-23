@@ -672,21 +672,32 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           let studentIds = existingLinked ?? [];
 
           if (studentIds.length === 0 && prof) {
-            const generatedCode =
-              prof.studentCode?.trim() ||
-              `HS2026-${String(snap.students.length + 11).padStart(2, '0')}`;
-            const createdStudent = await trackingStore.createStudent({
-              studentCode: generatedCode,
-              fullName: prof.studentFullName,
-              grade: prof.studentGrade,
-              parentName: acc.displayName,
-              parentPhone: acc.phone,
-              routeId: chosenRouteId,
-              stopId: chosenStopId,
-              attendanceStatus: 'waiting',
-              notes: prof.notes || `Địa chỉ đón: ${prof.address}`,
-            });
-            studentIds = [createdStudent.id];
+            const normPhone = acc.phone.replace(/\D/g, '');
+            const existingStudent = snap.students.find(
+              (s) =>
+                s.parentPhone.replace(/\D/g, '') === normPhone &&
+                s.fullName.trim().toLowerCase() ===
+                  prof.studentFullName.trim().toLowerCase()
+            );
+            if (existingStudent) {
+              studentIds = [existingStudent.id];
+            } else {
+              const generatedCode =
+                prof.studentCode?.trim() ||
+                `HS2026-${String(snap.students.length + 11).padStart(2, '0')}`;
+              const createdStudent = await trackingStore.createStudent({
+                studentCode: generatedCode,
+                fullName: prof.studentFullName,
+                grade: prof.studentGrade,
+                parentName: acc.displayName,
+                parentPhone: acc.phone,
+                routeId: chosenRouteId,
+                stopId: chosenStopId,
+                attendanceStatus: 'waiting',
+                notes: prof.notes || `Địa chỉ đón: ${prof.address}`,
+              });
+              studentIds = [createdStudent.id];
+            }
           }
 
           await accountService.approveAccount({
@@ -713,18 +724,39 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
         let assignedPlate = '';
 
         if (createNewBus && acc.driverProfile?.proposedPlateNumber) {
-          const plate = acc.driverProfile.proposedPlateNumber.toUpperCase();
-          const createdBus = await trackingStore.createBus({
-            plateNumber: plate,
-            name: `Xe Buýt ${String(snap.buses.length + 1).padStart(2, '0')}`,
-            capacity: acc.driverProfile.licenseClass === 'E' ? 29 : 16,
-            driverName: acc.displayName,
-            driverPhone: acc.phone,
-            routeId: newBusRouteId ?? snap.routes[0]?.id ?? null,
-            status: 'idle',
-          });
-          targetBusId = createdBus.id;
-          assignedPlate = createdBus.plateNumber;
+          const plate = acc.driverProfile.proposedPlateNumber.trim().toUpperCase();
+          const normPlate = plate.replace(/[^A-Z0-9]/g, '');
+          const normDriverPhone = acc.phone.replace(/\D/g, '');
+          const existingSameBus = snap.buses.find(
+            (b) =>
+              b.plateNumber.replace(/[^A-Z0-9]/g, '') === normPlate &&
+              b.driverPhone.replace(/\D/g, '') === normDriverPhone
+          );
+          if (existingSameBus) {
+            targetBusId = existingSameBus.id;
+            assignedPlate = existingSameBus.plateNumber;
+            await trackingStore.updateBus(existingSameBus.id, {
+              plateNumber: existingSameBus.plateNumber,
+              name: existingSameBus.name,
+              capacity: existingSameBus.capacity,
+              driverName: acc.displayName,
+              driverPhone: acc.phone,
+              routeId: newBusRouteId ?? existingSameBus.routeId ?? snap.routes[0]?.id ?? null,
+              status: existingSameBus.status,
+            });
+          } else {
+            const createdBus = await trackingStore.createBus({
+              plateNumber: plate,
+              name: `Xe Buýt ${String(snap.buses.length + 1).padStart(2, '0')}`,
+              capacity: acc.driverProfile.licenseClass === 'E' ? 29 : 16,
+              driverName: acc.displayName,
+              driverPhone: acc.phone,
+              routeId: newBusRouteId ?? snap.routes[0]?.id ?? null,
+              status: 'idle',
+            });
+            targetBusId = createdBus.id;
+            assignedPlate = createdBus.plateNumber;
+          }
         } else if (targetBusId) {
           const bus = snap.buses.find((b) => b.id === targetBusId);
           if (bus) {

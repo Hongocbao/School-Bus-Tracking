@@ -98,6 +98,7 @@ export function LoginPortal() {
   );
   const [password, setPassword] = useState<string>('123456');
   const [showPassword, setShowPassword] = useState(false);
+  const [loggingIn, setLoggingIn] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [consultOpen, setConsultOpen] = useState(false);
@@ -117,18 +118,24 @@ export function LoginPortal() {
     setFormError(null);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loggingIn) return;
     setFormError(null);
-    const res = loginWithCredentials(identifier, password);
-    if (!res.ok) {
-      const msg = res.error ?? 'Đăng nhập thất bại.';
-      setFormError(msg);
-      pushToast({
-        type: 'error',
-        title: 'Đăng nhập chưa thành công',
-        description: msg,
-      });
+    setLoggingIn(true);
+    try {
+      const res = await loginWithCredentials(identifier, password);
+      if (!res.ok) {
+        const msg = res.error ?? 'Đăng nhập thất bại.';
+        setFormError(msg);
+        pushToast({
+          type: 'error',
+          title: 'Đăng nhập chưa thành công',
+          description: msg,
+        });
+      }
+    } finally {
+      setLoggingIn(false);
     }
   };
 
@@ -355,7 +362,7 @@ export function LoginPortal() {
                       htmlFor="login-identifier"
                       className="mb-1.5 block text-xs font-bold text-slate-700"
                     >
-                      Tên đăng nhập hoặc Email
+                      Email, tên đăng nhập hoặc SĐT
                     </label>
                     <div className="relative">
                       <Mail className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -421,9 +428,14 @@ export function LoginPortal() {
 
                   <button
                     type="submit"
-                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-slate-800 active:scale-[0.99]"
+                    disabled={loggingIn}
+                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-slate-800 active:scale-[0.99] disabled:opacity-60"
                   >
-                    <span>Đăng nhập vào trang {activeMeta.label}</span>
+                    <span>
+                      {loggingIn
+                        ? 'Đang xác thực tài khoản...'
+                        : `Đăng nhập vào trang ${activeMeta.label}`}
+                    </span>
                     <ArrowRight className="h-4 w-4 text-amber-400" />
                   </button>
 

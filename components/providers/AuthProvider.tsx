@@ -29,7 +29,7 @@ interface AuthContextValue {
   loginWithCredentials: (
     identifier: string,
     password: string
-  ) => { ok: boolean; error?: string; session?: AuthSession };
+  ) => Promise<{ ok: boolean; error?: string; session?: AuthSession }>;
   quickLogin: (role: UserRole) => AuthSession;
   logout: () => void;
 }
@@ -37,14 +37,19 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 function normalizeSession(raw: AuthSession & { studentId?: string }): AuthSession {
-  // Đảm bảo tương thích ngược nếu phiên cũ lưu studentId đơn lẻ
+  // Chỉ dùng thông tin dự phòng demo nếu phiên thật sự thuộc tài khoản demo
+  // (tuyệt đối KHÔNG gán nhầm học sinh demo cho phụ huynh đăng ký thật!)
   const demoFallback = findDemoAccountByRole(raw.role);
+  const isDemoUser =
+    raw.username === demoFallback.username ||
+    raw.email?.toLowerCase() === demoFallback.email.toLowerCase();
+
   const studentIds =
     Array.isArray(raw.studentIds) && raw.studentIds.length > 0
       ? raw.studentIds
       : raw.studentId
         ? [raw.studentId]
-        : raw.role === 'parent'
+        : raw.role === 'parent' && isDemoUser
           ? demoFallback.studentIds
           : undefined;
 
@@ -53,11 +58,12 @@ function normalizeSession(raw: AuthSession & { studentId?: string }): AuthSessio
     email: raw.email,
     displayName: raw.displayName,
     role: raw.role,
-    busId: raw.busId ?? (raw.role === 'driver' ? demoFallback.busId : undefined),
+    busId:
+      raw.busId ?? (raw.role === 'driver' && isDemoUser ? demoFallback.busId : undefined),
     studentIds,
     parentPhone:
       raw.parentPhone ??
-      (raw.role === 'parent' ? demoFallback.parentPhone : undefined),
+      (raw.role === 'parent' && isDemoUser ? demoFallback.parentPhone : undefined),
     loggedInAt: raw.loggedInAt,
   };
 }
@@ -94,6 +100,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSession(readStoredSession());
     setAuthReady(true);
 
+    // Chủ động kéo danh sách tài khoản mới nhất từ Firebase ngay khi mở ứng dụng
+    void accountService.syncFromFirebaseOnce();
+
     const handleStorage = (e: StorageEvent) => {
       if (e.key === AUTH_STORAGE_KEY) {
         setSession(readStoredSession());
@@ -118,9 +127,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loginWithCredentials = useCallback(
-    (identifier: string, password: string) => {
-      // 1. Kiểm tra tài khoản đăng ký (Phụ huynh / Tài xế) kèm trạng thái duyệt của Admin
-      const regResult = accountService.authenticateRegisteredAccount(
+    async (identifier: string, password: string) => {
+      // 1. Kiểm tra tài khoản đăng ký (Phụ huynh / Tài xế) đồng bộ trực tiếp trạng thái duyệt từ Firebase RTDB
+      const regResult = await accountService.authenticateRegisteredAccountAsync(
         identifier,
         password
       );

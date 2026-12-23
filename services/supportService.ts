@@ -1,5 +1,5 @@
 import { onValue, ref, remove, set } from 'firebase/database';
-import { getFirebaseDatabase, isFirebaseConfigured } from '@/lib/firebase';
+import { getFirebaseDatabase, isFirebaseConfigured, stripUndefinedDeep } from '@/lib/firebase';
 import { generateId } from '@/lib/utils';
 import {
   SupportReply,
@@ -244,7 +244,10 @@ class SupportService {
     const db = getFirebaseDatabase();
     if (!db) return;
     try {
-      await set(ref(db, `supportTickets/${ticket.id}`), ticket);
+      await set(
+        ref(db, `supportTickets/${ticket.id}`),
+        stripUndefinedDeep(ticket)
+      );
     } catch {
       // ignore
     }

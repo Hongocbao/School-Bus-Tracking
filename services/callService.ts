@@ -1,5 +1,5 @@
 import { onValue, push, ref, set, update } from 'firebase/database';
-import { getFirebaseDatabase, isFirebaseConfigured } from '@/lib/firebase';
+import { getFirebaseDatabase, isFirebaseConfigured, stripUndefinedDeep } from '@/lib/firebase';
 import { generateId, normalizePhoneDigits } from '@/lib/utils';
 import { UserRole } from '@/types';
 
@@ -133,7 +133,7 @@ class VoiceCallSignalingService {
       endedAt: null,
     };
 
-    await set(ref(db, `calls/${record.id}`), record);
+    await set(ref(db, `calls/${record.id}`), stripUndefinedDeep(record));
     return record;
   }
 

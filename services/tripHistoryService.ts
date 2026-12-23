@@ -1,6 +1,6 @@
 import { onValue, ref, remove, set } from 'firebase/database';
 import { MOCK_BUSES, MOCK_ROUTES, MOCK_STOPS, MOCK_STUDENTS } from '@/data/mock';
-import { getFirebaseDatabase, isFirebaseConfigured } from '@/lib/firebase';
+import { getFirebaseDatabase, isFirebaseConfigured, stripUndefinedDeep } from '@/lib/firebase';
 import {
   Bus,
   BusRoute,
@@ -438,7 +438,10 @@ class TripHistoryService {
     const db = getFirebaseDatabase();
     if (db) {
       try {
-        await set(ref(db, `tripRecords/${record.id}`), record);
+        await set(
+          ref(db, `tripRecords/${record.id}`),
+          stripUndefinedDeep(record)
+        );
       } catch {
         // Không chặn thao tác người dùng nếu mất mạng tạm thời
       }

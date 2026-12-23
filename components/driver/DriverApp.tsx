@@ -179,13 +179,20 @@ export function DriverApp() {
     if (session?.busId && snapshot.buses.some((b) => b.id === session.busId)) {
       return session.busId;
     }
+    const sessionPhoneDigits = session?.parentPhone?.replace(/\D/g, '') ?? '';
+    if (sessionPhoneDigits.length >= 8) {
+      const byPhone = snapshot.buses.find(
+        (b) => b.driverPhone.replace(/\D/g, '') === sessionPhoneDigits
+      );
+      if (byPhone) return byPhone.id;
+    }
     const byDriverName = snapshot.buses.find(
       (b) =>
         session?.displayName &&
         b.driverName.toLowerCase() === session.displayName.toLowerCase()
     );
     return byDriverName?.id ?? snapshot.buses[0]?.id ?? '';
-  }, [session?.busId, session?.displayName, snapshot.buses]);
+  }, [session?.busId, session?.parentPhone, session?.displayName, snapshot.buses]);
 
   const [activeTab, setActiveTab] = useState<DriverTab>('trip');
   const [supportSubTab, setSupportSubTab] = useState<'incident' | 'contact'>(

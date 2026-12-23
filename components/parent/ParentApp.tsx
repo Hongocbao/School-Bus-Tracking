@@ -198,7 +198,7 @@ export function ParentApp() {
       dotClass: 'bg-emerald-400 animate-pulse',
       isLost: false,
     };
-  }, [bus?.tripStatus, secondsSinceLive]);
+  }, [bus?.tripStatus, livePayload?.status, secondsSinceLive]);
 
   const routeStops = useMemo(() => {
     if (!student?.routeId) return [];

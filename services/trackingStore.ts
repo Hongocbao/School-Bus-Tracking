@@ -4,7 +4,7 @@ import {
   canTransitionAttendance,
   getInvalidAttendanceTransitionReason,
 } from '@/lib/attendanceRules';
-import { getFirebaseDatabase, isFirebaseConfigured } from '@/lib/firebase';
+import { getFirebaseDatabase, isFirebaseConfigured, stripUndefinedDeep } from '@/lib/firebase';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 import { generateId } from '@/lib/utils';
 import {
@@ -112,10 +112,13 @@ class TrackingStore {
     this.lastFirebaseSyncMs = now;
     const rev = `${now}-${Math.random().toString(36).slice(2, 7)}`;
     this.lastWrittenRev = rev;
-    void set(ref(db, 'appState/snapshot'), {
-      ...this.snapshot,
-      _rev: rev,
-    }).catch(() => {
+    void set(
+      ref(db, 'appState/snapshot'),
+      stripUndefinedDeep({
+        ...this.snapshot,
+        _rev: rev,
+      })
+    ).catch(() => {
       // Giữ optimistic state nếu mạng chập chờn
     });
   }

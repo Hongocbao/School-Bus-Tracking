@@ -1,7 +1,12 @@
-import { onValue, ref, remove, set } from 'firebase/database';
+import { get, onValue, ref, remove, set } from 'firebase/database';
 import { SCHOOL_INFO } from '@/data/mock';
 import { DEMO_ACCOUNTS } from '@/lib/authAccounts';
-import { getFirebaseDatabase, isFirebaseConfigured } from '@/lib/firebase';
+import {
+  firebaseDatabaseUrl,
+  getFirebaseDatabase,
+  isFirebaseConfigured,
+  stripUndefinedDeep,
+} from '@/lib/firebase';
 import { generateId } from '@/lib/utils';
 import {
   AccountApprovalStatus,
@@ -11,7 +16,10 @@ import {
 } from '@/types';
 
 const ACCOUNTS_STORAGE_KEY = 'school_bus_registered_accounts_v1';
+const ACCOUNTS_DELETED_KEY = 'school_bus_deleted_accounts_v1';
 const ACCOUNTS_CHANNEL = 'school_bus_registered_accounts_channel_v1';
+
+const SEED_ACCOUNT_IDS = new Set(['reg-parent-seed-01', 'reg-driver-seed-01']);
 
 type AccountsListener = (accounts: RegisteredAccount[]) => void;
 
@@ -90,27 +98,58 @@ function makeUsernameFromEmail(email: string): string {
   return local.replace(/[^a-z0-9._-]/g, '').slice(0, 24) || 'user';
 }
 
+function normalizeRemoteAccount(raw: RegisteredAccount): RegisteredAccount {
+  return {
+    ...raw,
+    email: (raw.email ?? '').trim().toLowerCase(),
+    username: (raw.username ?? '').trim() || makeUsernameFromEmail(raw.email ?? ''),
+    phone: (raw.phone ?? '').replace(/\s+/g, ''),
+    displayName: (raw.displayName ?? '').trim(),
+    status: raw.status ?? 'pending',
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+    reviewedAt: raw.reviewedAt ?? null,
+    reviewedBy: raw.reviewedBy ?? null,
+    rejectionReason: raw.rejectionReason ?? null,
+  };
+}
+
 class AccountService {
   private accounts: RegisteredAccount[] = createSeedRegisteredAccounts();
+  private deletedIds = new Set<string>();
   private listeners = new Set<AccountsListener>();
   private channel: BroadcastChannel | null = null;
   private initialized = false;
   private firebaseSubscribed = false;
+  private remoteFetchInFlight: Promise<void> | null = null;
 
   private ensureInitialized() {
     if (this.initialized || typeof window === 'undefined') return;
     this.initialized = true;
 
     try {
+      const delRaw = window.localStorage.getItem(ACCOUNTS_DELETED_KEY);
+      if (delRaw) {
+        const parsedDel = JSON.parse(delRaw) as string[];
+        if (Array.isArray(parsedDel)) {
+          parsedDel.forEach((id) => this.deletedIds.add(id));
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    try {
       const raw = window.localStorage.getItem(ACCOUNTS_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as RegisteredAccount[];
         if (Array.isArray(parsed) && parsed.length > 0) {
-          this.accounts = parsed;
+          this.accounts = parsed.filter((a) => !this.deletedIds.has(a.id));
         }
       }
     } catch {
-      this.accounts = createSeedRegisteredAccounts();
+      this.accounts = createSeedRegisteredAccounts().filter(
+        (a) => !this.deletedIds.has(a.id)
+      );
     }
 
     if (typeof BroadcastChannel !== 'undefined') {
@@ -131,6 +170,24 @@ class AccountService {
     }
   }
 
+  private applyRemoteSnapshot(val: Record<string, RegisteredAccount> | null) {
+    if (!val || typeof val !== 'object') return;
+    const remote = Object.values(val)
+      .filter((a) => Boolean(a?.id) && Boolean(a?.email))
+      .map(normalizeRemoteAccount)
+      .filter((a) => !this.deletedIds.has(a.id));
+
+    // Giữ lại các hồ sơ mẫu demo chưa bị xóa (ưu tiên bản đã duyệt/sửa trên Firebase nếu có)
+    const localSeeds = this.accounts.filter(
+      (a) => SEED_ACCOUNT_IDS.has(a.id) && !this.deletedIds.has(a.id)
+    );
+
+    // Dữ liệu từ Firebase RTDB luôn là nguồn chuẩn (authoritative) cho mọi tài khoản thật
+    this.accounts = mergeAccounts(remote, localSeeds);
+    this.persistLocal();
+    this.notify();
+  }
+
   private subscribeFirebase() {
     const db = getFirebaseDatabase();
     if (!db) return;
@@ -140,19 +197,64 @@ class AccountService {
       ref(db, 'userAccounts'),
       (snap) => {
         const val = snap.val() as Record<string, RegisteredAccount> | null;
-        if (!val) return;
-        const remote = Object.values(val).filter(
-          (a) => Boolean(a?.id) && Boolean(a?.email)
-        );
-        if (remote.length === 0) return;
-        this.accounts = mergeAccounts(remote, this.accounts);
-        this.persistLocal();
-        this.notify();
+        this.applyRemoteSnapshot(val);
       },
       () => {
         // Giữ dữ liệu local nếu Firebase tạm ngắt
       }
     );
+  }
+
+  /**
+   * Chủ động tải mới nhất danh sách tài khoản từ Firebase RTDB (SDK + REST fallback).
+   * Đảm bảo trên điện thoại / trình duyệt mới mở lần đầu, người dùng vừa được Admin duyệt
+   * có thể đăng nhập thành công ngay ở lần bấm đầu tiên!
+   */
+  public async syncFromFirebaseOnce(): Promise<void> {
+    this.ensureInitialized();
+    if (!isFirebaseConfigured) return;
+    if (this.remoteFetchInFlight) return this.remoteFetchInFlight;
+
+    this.remoteFetchInFlight = (async () => {
+      // Ưu tiên REST GET trực tiếp để không bị treo chờ WebSocket cold-start trên mobile 3G/4G
+      if (firebaseDatabaseUrl) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4500);
+        try {
+          const res = await fetch(`${firebaseDatabaseUrl}/userAccounts.json`, {
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          if (res.ok) {
+            const val = (await res.json()) as Record<
+              string,
+              RegisteredAccount
+            > | null;
+            this.applyRemoteSnapshot(val);
+            return;
+          }
+        } catch {
+          // Chuyển sang Firebase SDK get() bên dưới
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      const db = getFirebaseDatabase();
+      if (!db) return;
+      try {
+        const snap = await get(ref(db, 'userAccounts'));
+        this.applyRemoteSnapshot(
+          snap.val() as Record<string, RegisteredAccount> | null
+        );
+      } catch {
+        // Giữ cache local nếu đang offline hoàn toàn
+      }
+    })().finally(() => {
+      this.remoteFetchInFlight = null;
+    });
+
+    return this.remoteFetchInFlight;
   }
 
   private persistLocal() {
@@ -161,6 +263,10 @@ class AccountService {
       window.localStorage.setItem(
         ACCOUNTS_STORAGE_KEY,
         JSON.stringify(this.accounts)
+      );
+      window.localStorage.setItem(
+        ACCOUNTS_DELETED_KEY,
+        JSON.stringify(Array.from(this.deletedIds))
       );
     } catch {
       // ignore
@@ -196,14 +302,41 @@ class AccountService {
     };
   }
 
-  private async syncAccountToFirebase(account: RegisteredAccount) {
+  private async syncAccountToFirebase(
+    account: RegisteredAccount
+  ): Promise<boolean> {
+    if (!isFirebaseConfigured) return true;
+    const sanitized = stripUndefinedDeep(account);
+
     const db = getFirebaseDatabase();
-    if (!db) return;
-    try {
-      await set(ref(db, `userAccounts/${account.id}`), account);
-    } catch {
-      // ignore
+    if (db) {
+      try {
+        await set(ref(db, `userAccounts/${sanitized.id}`), sanitized);
+        return true;
+      } catch {
+        // Fallback sang REST PUT để đảm bảo không bao giờ mất cập nhật duyệt tài khoản
+      }
     }
+
+    if (firebaseDatabaseUrl) {
+      try {
+        const res = await fetch(
+          `${firebaseDatabaseUrl}/userAccounts/${encodeURIComponent(
+            sanitized.id
+          )}.json`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(sanitized),
+          }
+        );
+        return res.ok;
+      } catch {
+        return false;
+      }
+    }
+
+    return false;
   }
 
   /** Đăng ký tài khoản Phụ huynh hoặc Tài xế (luôn vào trạng thái Chờ Admin duyệt) */
@@ -217,6 +350,8 @@ class AccountService {
     driverProfile?: DriverRegistrationProfile;
   }): Promise<{ ok: boolean; account?: RegisteredAccount; error?: string }> {
     this.ensureInitialized();
+    await this.syncFromFirebaseOnce();
+
     const cleanEmail = input.email.trim().toLowerCase();
     const cleanPhone = input.phone.replace(/\s+/g, '');
 
@@ -246,11 +381,11 @@ class AccountService {
       suffix += 1;
     }
 
-    const record: RegisteredAccount = {
+    const record: RegisteredAccount = stripUndefinedDeep({
       id: generateId(`reg-${input.role}`),
       username,
       email: cleanEmail,
-      password: input.password,
+      password: input.password.trim(),
       displayName: input.displayName.trim(),
       phone: cleanPhone,
       role: input.role,
@@ -261,7 +396,7 @@ class AccountService {
       rejectionReason: null,
       ...(input.parentProfile ? { parentProfile: input.parentProfile } : {}),
       ...(input.driverProfile ? { driverProfile: input.driverProfile } : {}),
-    };
+    });
 
     this.accounts = mergeAccounts([record], this.accounts);
     this.persistLocal();
@@ -272,27 +407,39 @@ class AccountService {
     return { ok: true, account: record };
   }
 
-  /** Xác thực tài khoản đã đăng ký (tôn trọng trạng thái duyệt của Admin) */
+  /** Xác thực tài khoản đã đăng ký (đồng bộ từ cache hiện tại) */
   public authenticateRegisteredAccount(
     identifier: string,
     password: string
   ): { account?: RegisteredAccount; error?: string; matched?: boolean } {
     this.ensureInitialized();
     const cleanId = identifier.trim().toLowerCase();
+    const cleanDigits = cleanId.replace(/\D/g, '');
     const cleanPass = password.trim();
 
-    const found = this.accounts.find(
-      (a) =>
-        a.email.toLowerCase() === cleanId ||
-        a.username.toLowerCase() === cleanId ||
-        a.phone.replace(/\D/g, '') === cleanId.replace(/\D/g, '')
-    );
+    if (!cleanId) return { matched: false };
+
+    const found = this.accounts.find((a) => {
+      if (a.email.toLowerCase() === cleanId) return true;
+      if (a.username.toLowerCase() === cleanId) return true;
+      const accDigits = a.phone.replace(/\D/g, '');
+      // Chỉ so khớp SĐT khi người dùng nhập chuỗi số đủ dài (>= 8 số) và không phải email
+      if (
+        !cleanId.includes('@') &&
+        cleanDigits.length >= 8 &&
+        accDigits.length >= 8 &&
+        accDigits === cleanDigits
+      ) {
+        return true;
+      }
+      return false;
+    });
 
     if (!found) {
       return { matched: false };
     }
 
-    if (found.password !== cleanPass) {
+    if ((found.password ?? '').trim() !== cleanPass) {
       return {
         matched: true,
         error: 'Mật khẩu chưa chính xác. Vui lòng kiểm tra lại.',
@@ -325,6 +472,18 @@ class AccountService {
     return { matched: true, account: found };
   }
 
+  /**
+   * Xác thực bất đồng bộ: luôn kéo trạng thái duyệt mới nhất từ Firebase RTDB trước khi quyết định,
+   * đảm bảo người dùng đăng nhập được ngay trên máy khác ngay sau khi Admin vừa bấm Duyệt.
+   */
+  public async authenticateRegisteredAccountAsync(
+    identifier: string,
+    password: string
+  ): Promise<{ account?: RegisteredAccount; error?: string; matched?: boolean }> {
+    await this.syncFromFirebaseOnce();
+    return this.authenticateRegisteredAccount(identifier, password);
+  }
+
   /** Admin phê duyệt hồ sơ đăng ký và gắn xe / hồ sơ học sinh */
   public async approveAccount(params: {
     id: string;
@@ -338,24 +497,32 @@ class AccountService {
     const existing = this.accounts.find((a) => a.id === params.id);
     if (!existing) return null;
 
-    const updated: RegisteredAccount = {
+    const nextBusId = params.busId ?? existing.busId;
+    const nextStudentIds = params.studentIds ?? existing.studentIds;
+
+    const updated: RegisteredAccount = stripUndefinedDeep({
       ...existing,
       status: 'approved',
       reviewedAt: new Date().toISOString(),
       reviewedBy: params.reviewedBy,
       rejectionReason: null,
-      busId: params.busId ?? existing.busId,
-      studentIds: params.studentIds ?? existing.studentIds,
-      parentProfile: existing.parentProfile
+      ...(nextBusId ? { busId: nextBusId } : {}),
+      ...(nextStudentIds && nextStudentIds.length > 0
+        ? { studentIds: nextStudentIds }
+        : {}),
+      ...(existing.parentProfile
         ? {
-            ...existing.parentProfile,
-            preferredRouteId:
-              params.routeIdOverride ?? existing.parentProfile.preferredRouteId,
-            preferredStopId:
-              params.stopIdOverride ?? existing.parentProfile.preferredStopId,
+            parentProfile: {
+              ...existing.parentProfile,
+              preferredRouteId:
+                params.routeIdOverride ??
+                existing.parentProfile.preferredRouteId,
+              preferredStopId:
+                params.stopIdOverride ?? existing.parentProfile.preferredStopId,
+            },
           }
-        : undefined,
-    };
+        : {}),
+    });
 
     this.accounts = this.accounts.map((a) => (a.id === params.id ? updated : a));
     this.persistLocal();
@@ -375,13 +542,14 @@ class AccountService {
     const existing = this.accounts.find((a) => a.id === id);
     if (!existing) return null;
 
-    const updated: RegisteredAccount = {
+    const updated: RegisteredAccount = stripUndefinedDeep({
       ...existing,
       status: 'rejected',
       reviewedAt: new Date().toISOString(),
       reviewedBy,
-      rejectionReason: reason.trim() || 'Hồ sơ chưa đáp ứng đầy đủ yêu cầu xác minh.',
-    };
+      rejectionReason:
+        reason.trim() || 'Hồ sơ chưa đáp ứng đầy đủ yêu cầu xác minh.',
+    });
 
     this.accounts = this.accounts.map((a) => (a.id === id ? updated : a));
     this.persistLocal();
@@ -401,12 +569,12 @@ class AccountService {
     const existing = this.accounts.find((a) => a.id === id);
     if (!existing) return null;
 
-    const updated: RegisteredAccount = {
+    const updated: RegisteredAccount = stripUndefinedDeep({
       ...existing,
       status,
       reviewedAt: new Date().toISOString(),
       reviewedBy,
-    };
+    });
 
     this.accounts = this.accounts.map((a) => (a.id === id ? updated : a));
     this.persistLocal();
@@ -418,6 +586,7 @@ class AccountService {
 
   public async deleteAccount(id: string): Promise<void> {
     this.ensureInitialized();
+    this.deletedIds.add(id);
     this.accounts = this.accounts.filter((a) => a.id !== id);
     this.persistLocal();
     this.notify();
@@ -427,6 +596,18 @@ class AccountService {
     if (db) {
       try {
         await remove(ref(db, `userAccounts/${id}`));
+        return;
+      } catch {
+        // Fallback REST DELETE bên dưới
+      }
+    }
+
+    if (firebaseDatabaseUrl) {
+      try {
+        await fetch(
+          `${firebaseDatabaseUrl}/userAccounts/${encodeURIComponent(id)}.json`,
+          { method: 'DELETE' }
+        );
       } catch {
         // ignore
       }
