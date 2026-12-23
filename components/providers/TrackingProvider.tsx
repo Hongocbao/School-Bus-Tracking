@@ -26,6 +26,7 @@ import {
   Bus,
   BusFormInput,
   BusRoute,
+  BusSimAnomalyMode,
   CompletedTripRecord,
   GeoPoint,
   GpsTrailPoint,
@@ -40,6 +41,7 @@ import {
   SupportTicketCategory,
   SupportTicketStatus,
   SupportTicketTarget,
+  TelemetryPacketLog,
   ToastMessage,
   TrackingSnapshot,
   TripRecordSource,
@@ -60,10 +62,18 @@ interface TrackingContextValue {
   simRunning: boolean;
   simSpeed: SimulationSpeed;
   simTargetBusId: string | null;
+  busSimModes: Record<string, BusSimAnomalyMode>;
+  telemetryLogs: TelemetryPacketLog[];
   startSimulation: (busId?: string | null) => void;
   stopSimulation: () => void;
   toggleSimulation: (busId?: string | null) => void;
   setSimSpeed: (speed: SimulationSpeed) => void;
+  setBusSimMode: (
+    busId: string,
+    mode: BusSimAnomalyMode,
+    options?: { autoStartIfIdle?: boolean }
+  ) => void;
+  clearTelemetryLogs: () => void;
   // CRUD & Actions
   createBus: (input: BusFormInput) => Promise<Bus>;
   updateBus: (id: string, input: BusFormInput) => Promise<void>;
@@ -340,6 +350,46 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
     gpsSimulator.setSpeed(speed);
   }, []);
 
+  const setBusSimMode = useCallback(
+    (
+      busId: string,
+      mode: BusSimAnomalyMode,
+      options?: { autoStartIfIdle?: boolean }
+    ) => {
+      const targetBus = trackingStore
+        .getSnapshot()
+        .buses.find((b) => b.id === busId);
+      gpsSimulator.setBusSimMode(busId, mode, options);
+      if (mode === 'off_route') {
+        pushToast({
+          type: 'warning',
+          title: `Đang mô phỏng LỆCH TUYẾN (${targetBus?.plateNumber ?? busId})`,
+          description:
+            'Thiết bị GPS giả lập đã gửi tọa độ lệch ~380m ra khỏi hành lang tuyến để kích hoạt cảnh báo server.',
+        });
+      } else if (mode === 'disconnected') {
+        pushToast({
+          type: 'error',
+          title: `Đang mô phỏng MẤT KẾT NỐI (${targetBus?.plateNumber ?? busId})`,
+          description:
+            'Thiết bị GPS trên xe đã ngừng truyền gói tọa độ về server — cảnh báo mất kết nối đã kích hoạt.',
+        });
+      } else {
+        pushToast({
+          type: 'success',
+          title: `Đã khôi phục chạy đúng tuyến (${targetBus?.plateNumber ?? busId})`,
+          description:
+            'Xe đã quay lại hành lang tuyến quy định và tiếp tục phát tín hiệu bình thường.',
+        });
+      }
+    },
+    [pushToast]
+  );
+
+  const clearTelemetryLogs = useCallback(() => {
+    gpsSimulator.clearTelemetryLogs();
+  }, []);
+
   const installPwa = useCallback(async () => {
     if (!deferredPrompt) return;
     await deferredPrompt.prompt();
@@ -362,10 +412,14 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
       simRunning: simState.running,
       simSpeed: simState.speed,
       simTargetBusId: simState.targetBusId,
+      busSimModes: simState.anomalyModes,
+      telemetryLogs: simState.telemetryLogs,
       startSimulation,
       stopSimulation,
       toggleSimulation,
       setSimSpeed,
+      setBusSimMode,
+      clearTelemetryLogs,
       createBus: async (input) => {
         const created = await trackingStore.createBus(input);
         pushToast({
@@ -832,7 +886,7 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
         });
       },
       resetDemoData: async () => {
-        gpsSimulator.stop();
+        gpsSimulator.resetAll();
         await trackingStore.resetDemoData();
         pushToast({
           type: 'info',
@@ -860,6 +914,8 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
       stopSimulation,
       toggleSimulation,
       setSimSpeed,
+      setBusSimMode,
+      clearTelemetryLogs,
       toasts,
       pushToast,
       dismissToast,

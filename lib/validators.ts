@@ -135,7 +135,15 @@ export const studentFormSchema = z.object({
 
 export const incidentFormSchema = z.object({
   busId: z.string().min(1, 'Không xác định được xe buýt'),
-  type: z.enum(['traffic_jam', 'breakdown', 'weather', 'medical', 'other']),
+  type: z.enum([
+    'traffic_jam',
+    'breakdown',
+    'weather',
+    'medical',
+    'off_route',
+    'signal_lost',
+    'other',
+  ]),
   severity: z.enum(['low', 'medium', 'critical']),
   title: z
     .string()

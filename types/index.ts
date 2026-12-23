@@ -11,6 +11,8 @@ export type IncidentType =
   | 'breakdown'
   | 'weather'
   | 'medical'
+  | 'off_route'
+  | 'signal_lost'
   | 'other';
 
 export type IncidentSeverity = 'low' | 'medium' | 'critical';
@@ -58,6 +60,50 @@ export interface GpsFilterStats {
 }
 
 export type LiveTransportMode = 'firebase' | 'demo_local';
+
+/** Chế độ kịch bản mô phỏng của Client thiết bị GPS trên xe */
+export type BusSimAnomalyMode = 'normal' | 'off_route' | 'disconnected';
+
+/** Trạng thái kết nối GPS từ xe về server */
+export type ConnectionHealthState = 'waiting' | 'online' | 'weak' | 'lost';
+
+/** Kết quả đánh giá xe có đang bám tuyến hay lệch khỏi hành lang tuyến quy định */
+export interface RouteDeviationResult {
+  isOffRoute: boolean;
+  deviationMeters: number;
+  thresholdMeters: number;
+  nearestPointOnRoute: GeoPoint | null;
+  matchedCorridor: 'primary' | 'alternative' | 'none';
+}
+
+/** Kết quả đánh giá trạng thái kết nối & tín hiệu GPS gần nhất */
+export interface ConnectionHealthResult {
+  state: ConnectionHealthState;
+  secondsAgo: number | null;
+  isLost: boolean;
+  label: string;
+  lastUpdatedMs: number | null;
+}
+
+/** Nhật ký gói tin GPS Client thiết bị trên xe -> Server (/api/gps/telemetry) */
+export interface TelemetryPacketLog {
+  id: string;
+  busId: string;
+  busCode: string;
+  plateNumber: string;
+  lat: number;
+  lng: number;
+  speedKmh: number;
+  heading: number;
+  timestamp: number;
+  mode: BusSimAnomalyMode;
+  serverOk: boolean;
+  httpStatus: number | null;
+  serverLatencyMs: number | null;
+  deviationMeters: number | null;
+  isOffRoute: boolean;
+  note?: string;
+}
 
 export interface RouteAlternativePath {
   id: string;

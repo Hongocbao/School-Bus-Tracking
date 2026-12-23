@@ -39,6 +39,7 @@ import { SCHOOL_INFO } from '@/data/mock';
 import { firebaseProjectId, isFirebaseConfigured } from '@/lib/firebase';
 import {
   estimateMultiStopEtas,
+  evaluateRouteDeviation,
   formatCompassDirection,
   getLiveTransportMode,
   getPolylineLengthKm,
@@ -71,7 +72,9 @@ export function LiveTrackViewer() {
     snapshot,
     simRunning,
     simTargetBusId,
+    busSimModes,
     toggleSimulation,
+    setBusSimMode,
     saveTripSnapshot,
     pushToast,
   } = useTracking();
@@ -319,11 +322,42 @@ export function LiveTrackViewer() {
   const signalState: 'waiting' | 'online' | 'weak' | 'lost' = useMemo(() => {
     if (!livePayload) return 'waiting';
     if (livePayload.status === 'completed') return 'online';
+    if (livePayload.status === 'offline') return 'lost';
     if (secondsSinceUpdate === null) return 'waiting';
     if (secondsSinceUpdate > SIGNAL_LOST_SEC) return 'lost';
     if (secondsSinceUpdate > STALE_WARNING_SEC) return 'weak';
     return 'online';
   }, [livePayload, secondsSinceUpdate]);
+
+  // Kiểm tra xe có đang lệch khỏi hành lang tuyến quy định (ngưỡng 160m)
+  const routeDeviation = useMemo(
+    () =>
+      evaluateRouteDeviation(
+        { lat: effectiveBus.currentLat, lng: effectiveBus.currentLng },
+        route,
+        routeStops
+      ),
+    [effectiveBus.currentLat, effectiveBus.currentLng, route, routeStops]
+  );
+
+  const trackDeviationLines = useMemo(() => {
+    if (!routeDeviation.isOffRoute || !routeDeviation.nearestPointOnRoute) {
+      return [];
+    }
+    return [
+      {
+        busId: effectiveBus.id,
+        from: { lat: effectiveBus.currentLat, lng: effectiveBus.currentLng },
+        to: routeDeviation.nearestPointOnRoute,
+        meters: routeDeviation.deviationMeters,
+      },
+    ];
+  }, [
+    effectiveBus.id,
+    effectiveBus.currentLat,
+    effectiveBus.currentLng,
+    routeDeviation,
+  ]);
 
   // Tính ETA theo tốc độ đo thực tế cho toàn bộ trạm tuyến & trạm tự ghim trên bản đồ
   const multiStopEta = useMemo(() => {
@@ -735,10 +769,56 @@ export function LiveTrackViewer() {
         </div>
       </div>
 
+      {/* BANNER CẢNH BÁO XE LỆCH TUYẾN QUY ĐỊNH */}
+      {routeDeviation.isOffRoute && (
+        <div
+          role="alert"
+          data-alert-banner="true"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-orange-400 bg-gradient-to-r from-orange-600 to-rose-600 px-5 py-3.5 text-white shadow-md"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/20">
+              <RouteIcon className="h-5 w-5 animate-pulse" />
+            </div>
+            <div>
+              <p className="text-sm font-extrabold uppercase tracking-wide">
+                Cảnh báo xe {busCode} đang đi lệch tuyến quy định!
+              </p>
+              <p className="text-xs text-orange-50">
+                Xe đang cách hành lang{' '}
+                <strong>{route?.name ?? 'tuyến đã thiết lập'}</strong>{' '}
+                <strong className="font-mono text-white">
+                  +{routeDeviation.deviationMeters}m
+                </strong>{' '}
+                (vượt ngưỡng cho phép {routeDeviation.thresholdMeters}m). Đường
+                nét đứt đỏ trên bản đồ chỉ vị trí quay lại tuyến gần nhất.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full bg-black/30 px-3 py-1 font-mono text-xs font-extrabold text-amber-200">
+              LỆCH +{routeDeviation.deviationMeters}m
+            </span>
+            {storeBus &&
+              session?.role !== 'parent' &&
+              busSimModes[storeBus.id] === 'off_route' && (
+                <button
+                  type="button"
+                  onClick={() => setBusSimMode(storeBus.id, 'normal')}
+                  className="rounded-xl bg-white px-3 py-1 text-xs font-extrabold text-rose-700 hover:bg-rose-50"
+                >
+                  Đưa về đúng tuyến
+                </button>
+              )}
+          </div>
+        </div>
+      )}
+
       {/* BANNER CẢNH BÁO MẤT TÍN HIỆU / TÍN HIỆU YẾU */}
       {signalState === 'lost' && (
         <div
           role="alert"
+          data-alert-banner="true"
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-rose-400 bg-rose-600 px-5 py-3.5 text-white shadow-md"
         >
           <div className="flex items-center gap-3">
@@ -759,9 +839,22 @@ export function LiveTrackViewer() {
               </p>
             </div>
           </div>
-          <span className="rounded-full bg-rose-950/60 px-3 py-1 font-mono text-xs font-bold">
-            OFFLINE • {secondsSinceUpdate}s
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full bg-rose-950/60 px-3 py-1 font-mono text-xs font-bold">
+              OFFLINE • {secondsSinceUpdate}s
+            </span>
+            {storeBus &&
+              session?.role !== 'parent' &&
+              busSimModes[storeBus.id] === 'disconnected' && (
+                <button
+                  type="button"
+                  onClick={() => setBusSimMode(storeBus.id, 'normal')}
+                  className="rounded-xl bg-emerald-400 px-3 py-1 text-xs font-extrabold text-slate-950 hover:bg-emerald-300"
+                >
+                  Khôi phục GPS
+                </button>
+              )}
+          </div>
         </div>
       )}
 
@@ -834,6 +927,8 @@ export function LiveTrackViewer() {
             customTarget={targetMode === 'map_pick' && customStops.length > 0 ? null : activeTarget}
             customStops={mapCustomStopPins}
             isSignalLost={signalState === 'lost'}
+            offRouteBusIds={routeDeviation.isOffRoute ? [effectiveBus.id] : []}
+            deviationLines={trackDeviationLines}
             pickMode={pickingTargetOnMap}
             pickHintText="Nhấp lên bản đồ để ghim trạm mới và tính ngay thời gian xe đến theo tốc độ đo"
             pickedPoint={pickingTargetOnMap ? customTargetPoint : null}
@@ -1016,6 +1111,21 @@ export function LiveTrackViewer() {
                 </span>
               </div>
               <div className="flex items-center justify-between">
+                <span className="text-slate-400">Bám tuyến quy định</span>
+                <span
+                  className={cn(
+                    'rounded-full px-2 py-0.5 font-mono text-[11px] font-bold',
+                    routeDeviation.isOffRoute
+                      ? 'bg-orange-500/25 text-orange-300'
+                      : 'bg-emerald-500/20 text-emerald-300'
+                  )}
+                >
+                  {routeDeviation.isOffRoute
+                    ? `LỆCH +${routeDeviation.deviationMeters}m`
+                    : `Đúng tuyến (±${routeDeviation.deviationMeters}m)`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
                 <span className="text-slate-400">Cập nhật gần nhất</span>
                 <span className="flex items-center gap-1 font-mono text-[11px]">
                   <Clock className="h-3 w-3 text-slate-400" />
@@ -1025,6 +1135,52 @@ export function LiveTrackViewer() {
                 </span>
               </div>
             </div>
+
+            {storeBus && session?.role !== 'parent' && (
+              <div className="mt-3.5 border-t border-slate-800 pt-3">
+                <p className="mb-2 text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                  Mô phỏng cảnh báo thiết bị GPS ({busCode})
+                </p>
+                <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setBusSimMode(storeBus.id, 'normal')}
+                    className={cn(
+                      'rounded-lg px-2 py-1.5 transition',
+                      (busSimModes[storeBus.id] ?? 'normal') === 'normal'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    )}
+                  >
+                    Đúng tuyến
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBusSimMode(storeBus.id, 'off_route')}
+                    className={cn(
+                      'rounded-lg px-2 py-1.5 transition',
+                      busSimModes[storeBus.id] === 'off_route'
+                        ? 'bg-orange-500 text-white'
+                        : 'bg-orange-500/20 text-orange-200 hover:bg-orange-500/30'
+                    )}
+                  >
+                    Lệch tuyến
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBusSimMode(storeBus.id, 'disconnected')}
+                    className={cn(
+                      'rounded-lg px-2 py-1.5 transition',
+                      busSimModes[storeBus.id] === 'disconnected'
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                    )}
+                  >
+                    Mất GPS
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Card Thiết lập Trạm trên bản đồ & Ước lượng ETA theo tốc độ đo */}

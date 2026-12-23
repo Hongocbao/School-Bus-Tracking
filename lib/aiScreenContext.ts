@@ -6,6 +6,7 @@ import {
 } from '@/lib/utils';
 import {
   calculateEtaToStop,
+  evaluateRouteDeviation,
   liveGpsService,
   toLiveBusCode,
 } from '@/services';
@@ -132,9 +133,9 @@ export function getContextualQuickPrompts(
       ];
     case 'admin-live':
       return [
-        'Tóm tắt nhanh tình trạng các xe đang hiển thị trên bản đồ giám sát',
-        'Cách bật Mô phỏng xe chạy để demo hoặc xem tín hiệu GPS thật?',
-        'Làm sao gọi nhanh cho tài xế xe đang được chọn trên bản đồ?',
+        'Tóm tắt nhanh tình trạng các xe, cảnh báo lệch tuyến hoặc mất kết nối đang hiển thị',
+        'Cách dùng Client mô phỏng GPS để thử kịch bản Lệch tuyến & Mất kết nối?',
+        'Giải thích nhật ký gói tin POST /api/gps/telemetry gửi từ xe về Server',
       ];
     case 'driver-trip':
       return [
@@ -562,6 +563,26 @@ export function buildRoleScopedScreenContext(params: {
     ? `Cửa sổ "${dom.modalTitle}" (${dom.sectionTitle})`
     : `${dom.sectionTitle} (${pathname}) • ${detailBadge}`;
 
+  const offRouteSummaries = snapshot.buses
+    .map((b) => {
+      const route = snapshot.routes.find((r) => r.id === b.routeId);
+      const stops = snapshot.stops.filter((s) => s.routeId === b.routeId);
+      const dev = evaluateRouteDeviation(
+        { lat: b.currentLat, lng: b.currentLng },
+        route,
+        stops
+      );
+      return dev.isOffRoute
+        ? `[${b.plateNumber}] CẢNH BÁO LỆCH TUYẾN +${dev.deviationMeters}m`
+        : null;
+    })
+    .filter((v): v is string => Boolean(v));
+
+  const combinedAdminAlerts = [
+    ...offRouteSummaries,
+    ...openIncidents.map((i) => `[${i.busPlate}] ${i.title} (${i.locationName})`),
+  ];
+
   return {
     route: pathname,
     pageTitle,
@@ -575,7 +596,7 @@ export function buildRoleScopedScreenContext(params: {
     gpsStatus: simRunning
       ? 'Đang chạy mô phỏng GPS toàn đội xe'
       : 'Đang giám sát trực tiếp',
-    adminSummary: `Xe đang chạy: ${runningBuses}/${snapshot.buses.length} (${busSummaries}) • Học sinh trên xe: ${boardedTotal}/${snapshot.students.length} • Số tuyến: ${snapshot.routes.length}, Số trạm: ${snapshot.stops.length} • Sự cố mở: ${openIncidents.length}`,
+    adminSummary: `Xe đang chạy: ${runningBuses}/${snapshot.buses.length} (${busSummaries}) • Học sinh trên xe: ${boardedTotal}/${snapshot.students.length} • Số tuyến: ${snapshot.routes.length}, Số trạm: ${snapshot.stops.length} • Sự cố mở: ${openIncidents.length} • Cảnh báo lệch tuyến: ${offRouteSummaries.length}`,
     supportSummary:
       supportTickets.length > 0
         ? `Tổng ${supportTickets.length} phiếu hỗ trợ (${openTickets.length} chưa giải quyết): ${openTickets
@@ -595,9 +616,7 @@ export function buildRoleScopedScreenContext(params: {
         ? `${tripRecords.length} chuyến lịch sử gần nhất (mới nhất: ${tripRecords[0].busPlate}, ${tripRecords[0].totalDistanceKm} km, TB ${tripRecords[0].avgSpeedKmh} km/h)`
         : undefined,
     activeAlerts:
-      openIncidents.length > 0
-        ? openIncidents.map((i) => `[${i.busPlate}] ${i.title} (${i.locationName})`)
-        : undefined,
+      combinedAdminAlerts.length > 0 ? combinedAdminAlerts : undefined,
     visibleErrors:
       dom.visibleErrors.length > 0 ? dom.visibleErrors : undefined,
   };

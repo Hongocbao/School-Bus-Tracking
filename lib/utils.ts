@@ -182,6 +182,8 @@ export const INCIDENT_TYPE_META: Record<IncidentType, { label: string }> = {
   breakdown: { label: 'Sự cố kỹ thuật / Hỏng xe' },
   weather: { label: 'Thời tiết xấu' },
   medical: { label: 'Y tế / Sức khỏe học sinh' },
+  off_route: { label: 'Xe lệch tuyến quy định' },
+  signal_lost: { label: 'Mất kết nối GPS' },
   other: { label: 'Sự cố khác' },
 };
 

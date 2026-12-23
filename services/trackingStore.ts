@@ -1090,6 +1090,7 @@ class TrackingStore {
         | 'routeProgress'
         | 'status'
         | 'tripStatus'
+        | 'lastUpdatedAt'
       >
     >
   ) {
@@ -1103,7 +1104,7 @@ class TrackingStore {
         updatedBus = {
           ...b,
           ...patch,
-          lastUpdatedAt: now,
+          lastUpdatedAt: patch.lastUpdatedAt ?? now,
         };
         return updatedBus;
       }),

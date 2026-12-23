@@ -46,8 +46,19 @@ export interface BusMapProps {
     etaLabel?: string;
     distanceLabel?: string;
   }>;
-  /** Đánh dấu mất tín hiệu GPS */
+  /** Đánh dấu mất tín hiệu GPS (chế độ 1 xe) */
   isSignalLost?: boolean;
+  /** Danh sách ID xe đang bị mất kết nối GPS (hỗ trợ bản đồ đa xe /admin) */
+  offlineBusIds?: string[];
+  /** Danh sách ID xe đang lệch khỏi hành lang tuyến quy định */
+  offRouteBusIds?: string[];
+  /** Đường kẻ đứt màu đỏ nối vị trí xe lệch tuyến về điểm gần nhất trên tuyến */
+  deviationLines?: Array<{
+    busId: string;
+    from: GeoPoint;
+    to: GeoPoint;
+    meters: number;
+  }>;
   /** Chế độ chọn tọa độ khi Admin thêm/sửa trạm hoặc đặt trạm đích */
   pickMode?: boolean;
   pickHintText?: string;
@@ -87,29 +98,49 @@ function createBusDivIcon(
   bus: Bus,
   selected: boolean,
   routeColor: string,
-  isSignalLost: boolean
+  isSignalLost: boolean,
+  isOffRoute: boolean
 ) {
-  const isRunning = bus.status === 'running' && !isSignalLost;
-  const isDelayed = bus.status === 'delayed' || isSignalLost;
-  const bg = isDelayed
-    ? '#DC2626'
-    : isRunning
-      ? routeColor
-      : bus.status === 'maintenance'
-        ? '#64748B'
-        : '#0F172A';
+  const isRunning = bus.status === 'running' && !isSignalLost && !isOffRoute;
+  const isAlert = bus.status === 'delayed' || isSignalLost || isOffRoute;
+  const bg = isSignalLost
+    ? '#B91C1C'
+    : isOffRoute
+      ? '#EA580C'
+      : isAlert
+        ? '#DC2626'
+        : isRunning
+          ? routeColor
+          : bus.status === 'maintenance'
+            ? '#64748B'
+            : '#0F172A';
 
-  const pulseHtml = isRunning
-    ? `<span class="bus-pulse-ring" style="position:absolute;inset:-6px;border-radius:9999px;background:${bg};opacity:0.35;"></span>`
-    : '';
+  const pulseHtml =
+    isRunning || isOffRoute
+      ? `<span class="bus-pulse-ring" style="position:absolute;inset:-6px;border-radius:9999px;background:${bg};opacity:${
+          isOffRoute ? '0.48' : '0.35'
+        };"></span>`
+      : '';
 
   const ringBorder = isSignalLost
     ? '3px solid #FCA5A5'
-    : selected
-      ? '3px solid #F59E0B'
-      : '2.5px solid #FFFFFF';
+    : isOffRoute
+      ? '3px solid #FDE047'
+      : selected
+        ? '3px solid #F59E0B'
+        : '2.5px solid #FFFFFF';
 
-  const labelSuffix = isSignalLost ? ' • MẤT GPS' : '';
+  const labelSuffix = isSignalLost
+    ? ' • MẤT GPS'
+    : isOffRoute
+      ? ' • LỆCH TUYẾN'
+      : '';
+
+  const pillBg = isSignalLost
+    ? '#991B1B'
+    : isOffRoute
+      ? '#C2410C'
+      : '#0F172A';
 
   const html = `
     <div style="position:relative;display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
@@ -123,9 +154,7 @@ function createBusDivIcon(
           </svg>
         </div>
       </div>
-      <div style="margin-top:3px;padding:2px 8px;border-radius:9999px;background:${
-        isSignalLost ? '#991B1B' : '#0F172A'
-      };color:#F8FAFC;font-size:10.5px;font-weight:700;white-space:nowrap;box-shadow:0 3px 8px rgba(15,23,42,0.28);border:1px solid rgba(255,255,255,0.22);font-family:var(--font-mono),monospace;">
+      <div style="margin-top:3px;padding:2px 8px;border-radius:9999px;background:${pillBg};color:#F8FAFC;font-size:10.5px;font-weight:700;white-space:nowrap;box-shadow:0 3px 8px rgba(15,23,42,0.28);border:1px solid rgba(255,255,255,0.22);font-family:var(--font-mono),monospace;">
         ${escapeHtml(bus.plateNumber)}${labelSuffix}
       </div>
     </div>
@@ -307,6 +336,9 @@ export default function BusMapInner({
   customTarget = null,
   customStops = [],
   isSignalLost = false,
+  offlineBusIds = [],
+  offRouteBusIds = [],
+  deviationLines = [],
   pickMode = false,
   pickHintText = 'Nhấp trực tiếp lên bản đồ để lấy tọa độ trạm dừng',
   pickedPoint = null,
@@ -324,6 +356,7 @@ export default function BusMapInner({
   const stopLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const customStopLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const incidentLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const deviationLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const accuracyLayerRef = useRef<L.Circle | null>(null);
   const targetMarkerRef = useRef<L.Marker | null>(null);
   const pickMarkerRef = useRef<L.Marker | null>(null);
@@ -370,6 +403,7 @@ export default function BusMapInner({
     stopLayerGroupRef.current = L.layerGroup().addTo(map);
     customStopLayerGroupRef.current = L.layerGroup().addTo(map);
     incidentLayerGroupRef.current = L.layerGroup().addTo(map);
+    deviationLayerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
     const observer = new ResizeObserver(() => {
@@ -822,10 +856,69 @@ export default function BusMapInner({
       });
   }, [incidents]);
 
+  // 9b. Vẽ đường nét đứt màu đỏ cảnh báo khoảng cách xe lệch tuyến về điểm gần nhất trên tuyến
+  useEffect(() => {
+    const devGroup = deviationLayerGroupRef.current;
+    if (!devGroup) return;
+    devGroup.clearLayers();
+
+    if (!deviationLines || deviationLines.length === 0) return;
+
+    deviationLines.forEach((line) => {
+      const coords: [number, number][] = [
+        [line.from.lat, line.from.lng],
+        [line.to.lat, line.to.lng],
+      ];
+
+      // Viền trắng nổi bật trên nền bản đồ đường phố
+      L.polyline(coords, {
+        color: '#FFFFFF',
+        weight: 6.5,
+        opacity: 0.85,
+        interactive: false,
+      }).addTo(devGroup);
+
+      L.polyline(coords, {
+        color: '#DC2626',
+        weight: 3.5,
+        opacity: 0.95,
+        dashArray: '7 7',
+        interactive: false,
+      }).addTo(devGroup);
+
+      // Chấm neo tại điểm gần nhất trên hành lang tuyến
+      L.circleMarker([line.to.lat, line.to.lng], {
+        radius: 5,
+        color: '#FFFFFF',
+        weight: 2,
+        fillColor: '#DC2626',
+        fillOpacity: 1,
+        interactive: false,
+      }).addTo(devGroup);
+
+      // Nhãn khoảng cách lệch ở trung điểm
+      const midLat = (line.from.lat + line.to.lat) / 2;
+      const midLng = (line.from.lng + line.to.lng) / 2;
+      L.marker([midLat, midLng], {
+        interactive: false,
+        zIndexOffset: 680,
+        icon: L.divIcon({
+          className: 'custom-deviation-badge',
+          html: `<div style="transform:translate(-50%,-50%);padding:2px 8px;border-radius:9999px;background:#DC2626;color:#FFFFFF;font-size:10.5px;font-weight:800;white-space:nowrap;border:1.5px solid #FFFFFF;box-shadow:0 3px 10px rgba(220,38,38,0.45);font-family:var(--font-mono),monospace;">Lệch +${line.meters}m</div>`,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        }),
+      }).addTo(devGroup);
+    });
+  }, [deviationLines]);
+
   // 10. Cập nhật mượt marker xe buýt theo thời gian thực (không unmount)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+
+    const offlineSet = new Set(offlineBusIds);
+    const offRouteSet = new Set(offRouteBusIds);
 
     const currentIds = new Set(buses.map((b) => b.id));
     busMarkersRef.current.forEach((marker, id) => {
@@ -839,10 +932,28 @@ export default function BusMapInner({
       const route = routes.find((r) => r.id === bus.routeId);
       const routeColor = route?.color ?? '#2563EB';
       const isSelected = bus.id === selectedBusId;
+      const busOffline = isSignalLost || offlineSet.has(bus.id);
+      const busOffRoute = offRouteSet.has(bus.id);
       const statusMeta = BUS_STATUS_META[bus.status];
       const onboardCount = students.filter(
         (s) => s.routeId === bus.routeId && s.attendanceStatus === 'boarded'
       ).length;
+
+      const statusBadgeBg = busOffline
+        ? '#FEE2E2'
+        : busOffRoute
+          ? '#FFEDD5'
+          : '#F1F5F9';
+      const statusBadgeColor = busOffline
+        ? '#B91C1C'
+        : busOffRoute
+          ? '#C2410C'
+          : '#0F172A';
+      const statusBadgeText = busOffline
+        ? 'Mất tín hiệu GPS'
+        : busOffRoute
+          ? 'Cảnh báo lệch tuyến'
+          : statusMeta.label;
 
       const popupHtml = `
         <div style="padding:12px 14px;">
@@ -850,10 +961,8 @@ export default function BusMapInner({
             <span style="font-family:var(--font-mono),monospace;font-size:13px;font-weight:800;color:#0F172A;">${escapeHtml(
               bus.plateNumber
             )}</span>
-            <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:${
-              isSignalLost ? '#FEE2E2' : '#F1F5F9'
-            };color:${isSignalLost ? '#B91C1C' : '#0F172A'};">${escapeHtml(
-        isSignalLost ? 'Mất tín hiệu GPS' : statusMeta.label
+            <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:${statusBadgeBg};color:${statusBadgeColor};">${escapeHtml(
+        statusBadgeText
       )}</span>
           </div>
           <div style="font-size:12.5px;font-weight:600;color:#334155;">${escapeHtml(
@@ -878,14 +987,20 @@ export default function BusMapInner({
       if (existing) {
         existing.setLatLng([bus.currentLat, bus.currentLng]);
         existing.setIcon(
-          createBusDivIcon(bus, isSelected, routeColor, isSignalLost)
+          createBusDivIcon(bus, isSelected, routeColor, busOffline, busOffRoute)
         );
-        existing.setZIndexOffset(isSelected ? 900 : 700);
+        existing.setZIndexOffset(isSelected ? 900 : busOffRoute || busOffline ? 820 : 700);
         existing.setPopupContent(popupHtml);
       } else {
         const marker = L.marker([bus.currentLat, bus.currentLng], {
-          icon: createBusDivIcon(bus, isSelected, routeColor, isSignalLost),
-          zIndexOffset: isSelected ? 900 : 700,
+          icon: createBusDivIcon(
+            bus,
+            isSelected,
+            routeColor,
+            busOffline,
+            busOffRoute
+          ),
+          zIndexOffset: isSelected ? 900 : busOffRoute || busOffline ? 820 : 700,
         })
           .bindPopup(popupHtml)
           .on('click', () => {
@@ -913,6 +1028,8 @@ export default function BusMapInner({
     followMode,
     onSelectBus,
     isSignalLost,
+    offlineBusIds,
+    offRouteBusIds,
   ]);
 
   const handleFitAll = () => {

@@ -26,6 +26,7 @@ import { useTracking } from '@/hooks/useTracking';
 import {
   calculateEtaToStop,
   estimateMultiStopEtas,
+  evaluateRouteDeviation,
   liveGpsService,
   toLiveBusCode,
 } from '@/services';
@@ -154,6 +155,15 @@ export function ParentApp() {
         isLost: false,
       };
     }
+    if (livePayload?.status === 'offline') {
+      return {
+        state: 'lost' as const,
+        label: `Mất tín hiệu (${secondsSinceLive ?? 45}s)`,
+        badgeClass: 'border-rose-400/50 bg-rose-500/25 text-rose-200',
+        dotClass: 'bg-rose-400',
+        isLost: true,
+      };
+    }
     if (secondsSinceLive === null) {
       return {
         state: 'waiting' as const,
@@ -196,6 +206,33 @@ export function ParentApp() {
       .filter((s) => s.routeId === student.routeId)
       .sort((a, b) => a.orderIndex - b.orderIndex);
   }, [snapshot.stops, student?.routeId]);
+
+  const busRouteDeviation = useMemo(() => {
+    if (!bus) return null;
+    return evaluateRouteDeviation(
+      { lat: bus.currentLat, lng: bus.currentLng },
+      route,
+      routeStops
+    );
+  }, [bus, route, routeStops]);
+
+  const parentDeviationLines = useMemo(() => {
+    if (
+      !bus ||
+      !busRouteDeviation?.isOffRoute ||
+      !busRouteDeviation.nearestPointOnRoute
+    ) {
+      return [];
+    }
+    return [
+      {
+        busId: bus.id,
+        from: { lat: bus.currentLat, lng: bus.currentLng },
+        to: busRouteDeviation.nearestPointOnRoute,
+        meters: busRouteDeviation.deviationMeters,
+      },
+    ];
+  }, [bus, busRouteDeviation]);
 
   const pickupStop = routeStops.find((s) => s.id === student?.stopId);
   const schoolStop =
@@ -347,6 +384,66 @@ export function ParentApp() {
           </div>
         )}
       </div>
+
+      {/* Cảnh báo tự động: Xe lệch tuyến hoặc Mất tín hiệu GPS */}
+      {bus && busRouteDeviation?.isOffRoute && (
+        <div
+          role="alert"
+          data-alert-banner="true"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-orange-400 bg-gradient-to-r from-orange-600 to-rose-600 p-4 text-white shadow-sm"
+        >
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/20">
+              <AlertTriangle className="h-5 w-5 animate-pulse" />
+            </div>
+            <div>
+              <p className="text-sm font-extrabold uppercase tracking-wide">
+                Cảnh báo: Xe chở bé {student.fullName} đang đi lệch tuyến!
+              </p>
+              <p className="mt-0.5 text-xs text-orange-50">
+                Xe {bus.plateNumber} hiện cách lộ trình tuyến{' '}
+                <strong>{route?.code ?? ''}</strong> khoảng{' '}
+                <strong className="font-mono text-white">
+                  +{busRouteDeviation.deviationMeters}m
+                </strong>
+                . Nhà trường đã nhận tín hiệu giám sát — bạn có thể gọi nhanh tài xế hoặc văn phòng bên dưới.
+              </p>
+            </div>
+          </div>
+          <span className="rounded-full bg-black/30 px-3 py-1 font-mono text-xs font-extrabold text-amber-200">
+            LỆCH +{busRouteDeviation.deviationMeters}m
+          </span>
+        </div>
+      )}
+
+      {bus && signalStatus.isLost && (
+        <div
+          role="alert"
+          data-alert-banner="true"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-rose-400 bg-rose-600 p-4 text-white shadow-sm"
+        >
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/20">
+              <WifiOff className="h-5 w-5 animate-pulse" />
+            </div>
+            <div>
+              <p className="text-sm font-extrabold uppercase tracking-wide">
+                Cảnh báo mất kết nối GPS từ xe {bus.plateNumber}
+              </p>
+              <p className="mt-0.5 text-xs text-rose-100">
+                Hệ thống chưa nhận được tọa độ mới trong{' '}
+                <strong className="font-mono text-white">
+                  {secondsSinceLive ?? 30} giây
+                </strong>
+                . Vị trí gần nhất ghi nhận lúc {formatTime(bus.lastUpdatedAt)}.
+              </p>
+            </div>
+          </div>
+          <span className="rounded-full bg-rose-950/60 px-3 py-1 font-mono text-xs font-bold">
+            OFFLINE
+          </span>
+        </div>
+      )}
 
       {/* Cảnh báo sự cố tuyến (nếu tài xế báo sự cố) */}
       {activeBusIncidents.length > 0 && (
@@ -612,6 +709,10 @@ export function ParentApp() {
               highlightedStopId={pickupStop?.id ?? null}
               followSelectedBus={isTrackingBusSimulating || signalStatus.state === 'online'}
               isSignalLost={signalStatus.isLost}
+              offRouteBusIds={
+                bus && busRouteDeviation?.isOffRoute ? [bus.id] : []
+              }
+              deviationLines={parentDeviationLines}
               heightClassName="h-[400px] sm:h-[460px]"
             />
           </div>

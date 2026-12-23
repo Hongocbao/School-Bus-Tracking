@@ -66,6 +66,7 @@ import { ContactSupportPanel } from '@/components/support/ContactSupportPanel';
 import { QuickCallButton } from '@/components/call/QuickCallButton';
 import { SCHOOL_INFO } from '@/data/mock';
 import {
+  evaluateRouteDeviation,
   formatCompassDirection,
   generateTripId,
   getLiveTransportMode,
@@ -73,6 +74,7 @@ import {
   GpsNoiseFilter,
   isInsecureMobileContext,
   liveGpsService,
+  postTelemetryToServer,
   reverseGeocodePoint,
   SimulationSpeed,
   toLiveBusCode,
@@ -141,9 +143,11 @@ export function DriverApp() {
     simRunning,
     simSpeed,
     simTargetBusId,
+    busSimModes,
     toggleSimulation,
     stopSimulation,
     setSimSpeed,
+    setBusSimMode,
     startTrip,
     endTrip,
     saveTripSnapshot,
@@ -484,6 +488,26 @@ export function DriverApp() {
 
         // Chỉ append điểm mới vào vệt đường khi xe thực sự di chuyển (không phải heartbeat tại chỗ)
         void liveGpsService.publishLiveGps(payload, !result.isHeartbeat);
+
+        // Đồng thời đẩy gói tin (vị trí + thời gian) về Server (/api/gps/telemetry) để đánh giá lệch tuyến
+        void postTelemetryToServer({
+          busId: bus.id,
+          busCode,
+          plateNumber: bus.plateNumber,
+          tripId,
+          lat: payload.lat,
+          lng: payload.lng,
+          speedKmh: payload.speedKmh,
+          heading: payload.heading,
+          accuracy: payload.accuracy,
+          status: payload.status,
+          timestamp: payload.updatedAt,
+          routeWaypoints: route?.waypoints,
+          alternativePaths: route?.alternativePaths?.map((a) => ({
+            id: a.id,
+            waypoints: a.waypoints,
+          })),
+        });
       },
       (err) => {
         let msg = 'Không thể lấy tín hiệu GPS.';
@@ -616,6 +640,44 @@ export function DriverApp() {
   const isThisBusSimulating =
     simRunning && (simTargetBusId === null || simTargetBusId === bus?.id);
 
+  const driverRouteDeviation = useMemo(() => {
+    if (!bus) return null;
+    return evaluateRouteDeviation(
+      {
+        lat: lastLivePayload?.lat ?? bus.currentLat,
+        lng: lastLivePayload?.lng ?? bus.currentLng,
+      },
+      route,
+      routeStops
+    );
+  }, [bus, lastLivePayload?.lat, lastLivePayload?.lng, route, routeStops]);
+
+  const driverDeviationLines = useMemo(() => {
+    if (
+      !bus ||
+      !driverRouteDeviation?.isOffRoute ||
+      !driverRouteDeviation.nearestPointOnRoute
+    ) {
+      return [];
+    }
+    return [
+      {
+        busId: bus.id,
+        from: {
+          lat: lastLivePayload?.lat ?? bus.currentLat,
+          lng: lastLivePayload?.lng ?? bus.currentLng,
+        },
+        to: driverRouteDeviation.nearestPointOnRoute,
+        meters: driverRouteDeviation.deviationMeters,
+      },
+    ];
+  }, [
+    bus,
+    lastLivePayload?.lat,
+    lastLivePayload?.lng,
+    driverRouteDeviation,
+  ]);
+
   if (!bus) {
     return (
       <div className="mx-auto max-w-lg px-4 py-12 text-center text-sm text-slate-500">
@@ -720,6 +782,37 @@ export function DriverApp() {
               <code className="font-mono">localhost</code> để kiểm thử.
             </p>
           </div>
+        </div>
+      )}
+
+      {/* CẢNH BÁO TỰ ĐỘNG KHI XE ĐI LỆCH TUYẾN QUY ĐỊNH */}
+      {driverRouteDeviation?.isOffRoute && (
+        <div
+          role="alert"
+          data-alert-banner="true"
+          className="mb-3 flex items-start justify-between gap-2.5 rounded-2xl border-2 border-orange-400 bg-orange-600 p-3.5 text-white shadow-sm"
+        >
+          <div className="flex items-start gap-2.5 text-xs leading-relaxed">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 animate-pulse" />
+            <div>
+              <p className="font-extrabold uppercase">
+                Cảnh báo xe đang lệch tuyến (+{driverRouteDeviation.deviationMeters}m)!
+              </p>
+              <p className="mt-0.5 text-orange-50">
+                Vị trí hiện tại cách hành lang tuyến {route?.code ?? ''} vượt ngưỡng{' '}
+                {driverRouteDeviation.thresholdMeters}m. Hãy quay lại đúng lộ trình đón học sinh.
+              </p>
+            </div>
+          </div>
+          {busSimModes[bus.id] === 'off_route' && (
+            <button
+              type="button"
+              onClick={() => setBusSimMode(bus.id, 'normal')}
+              className="shrink-0 rounded-xl bg-white px-2.5 py-1.5 text-[11px] font-extrabold text-orange-700"
+            >
+              Về tuyến
+            </button>
+          )}
         </div>
       )}
 
@@ -1010,26 +1103,66 @@ export function DriverApp() {
                 </button>
               </div>
 
-              {/* Thanh chọn tốc độ khi đang giả lập */}
+              {/* Thanh chọn tốc độ & kịch bản kiểm thử thiết bị khi đang giả lập */}
               {isThisBusSimulating && (
-                <div className="flex items-center justify-between rounded-xl bg-slate-800/90 px-3.5 py-2 text-xs">
-                  <span className="text-slate-300">Tốc độ giả lập GPS:</span>
-                  <div className="flex gap-1">
-                    {([1, 2, 5] as SimulationSpeed[]).map((spd) => (
-                      <button
-                        key={spd}
-                        type="button"
-                        onClick={() => setSimSpeed(spd)}
-                        className={cn(
-                          'rounded-lg px-2.5 py-1 font-bold',
-                          simSpeed === spd
-                            ? 'bg-amber-500 text-slate-950'
-                            : 'text-slate-300 hover:bg-slate-700'
-                        )}
-                      >
-                        {spd}x
-                      </button>
-                    ))}
+                <div className="space-y-2 rounded-xl bg-slate-800/90 px-3.5 py-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300">Tốc độ giả lập GPS:</span>
+                    <div className="flex gap-1">
+                      {([1, 2, 5] as SimulationSpeed[]).map((spd) => (
+                        <button
+                          key={spd}
+                          type="button"
+                          onClick={() => setSimSpeed(spd)}
+                          className={cn(
+                            'rounded-lg px-2.5 py-1 font-bold',
+                            simSpeed === spd
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'text-slate-300 hover:bg-slate-700'
+                          )}
+                        >
+                          {spd}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 border-t border-slate-700/80 pt-2 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setBusSimMode(bus.id, 'normal')}
+                      className={cn(
+                        'rounded-lg py-1.5 transition',
+                        (busSimModes[bus.id] ?? 'normal') === 'normal'
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'bg-slate-900 text-slate-300 hover:bg-slate-700'
+                      )}
+                    >
+                      Đúng tuyến
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBusSimMode(bus.id, 'off_route')}
+                      className={cn(
+                        'rounded-lg py-1.5 transition',
+                        busSimModes[bus.id] === 'off_route'
+                          ? 'bg-orange-500 text-white'
+                          : 'bg-orange-500/20 text-orange-200 hover:bg-orange-500/30'
+                      )}
+                    >
+                      Thử lệch tuyến
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBusSimMode(bus.id, 'disconnected')}
+                      className={cn(
+                        'rounded-lg py-1.5 transition',
+                        busSimModes[bus.id] === 'disconnected'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                      )}
+                    >
+                      Thử mất GPS
+                    </button>
                   </div>
                 </div>
               )}
@@ -1578,6 +1711,9 @@ export function DriverApp() {
             routes={route ? [route] : []}
             stops={routeStops}
             students={routeStudents}
+            offRouteBusIds={driverRouteDeviation?.isOffRoute ? [bus.id] : []}
+            offlineBusIds={busSimModes[bus.id] === 'disconnected' ? [bus.id] : []}
+            deviationLines={driverDeviationLines}
             incidents={busIncidents}
             trailPoints={trailPoints}
             accuracyCircle={

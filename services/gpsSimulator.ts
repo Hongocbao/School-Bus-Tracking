@@ -1,4 +1,9 @@
 import {
+  BusSimAnomalyMode,
+  GeoPoint,
+  TelemetryPacketLog,
+} from '@/types';
+import {
   computeCurrentStopIndex,
   getPolylineLengthKm,
   interpolateAlongPolyline,
@@ -8,6 +13,11 @@ import {
   liveGpsService,
   toLiveBusCode,
 } from './liveGpsService';
+import {
+  computeOffRoutePoint,
+  evaluateRouteDeviation,
+  postTelemetryToServer,
+} from './routeMonitorService';
 import { trackingStore } from './trackingStore';
 import {
   buildCompletedTripRecord,
@@ -16,11 +26,17 @@ import {
 
 export type SimulationSpeed = 1 | 2 | 5;
 
-type SimListener = (state: {
+export interface GpsSimulatorState {
   running: boolean;
   speed: SimulationSpeed;
   targetBusId: string | null;
-}) => void;
+  anomalyModes: Record<string, BusSimAnomalyMode>;
+  telemetryLogs: TelemetryPacketLog[];
+}
+
+type SimListener = (state: GpsSimulatorState) => void;
+
+const MAX_TELEMETRY_LOGS = 18;
 
 class GpsSimulator {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -30,13 +46,26 @@ class GpsSimulator {
   private listeners = new Set<SimListener>();
   private dwellTicks = new Map<string, number>();
   private simTripIds = new Map<string, string>();
+  private anomalyModes = new Map<string, BusSimAnomalyMode>();
+  private telemetryLogs: TelemetryPacketLog[] = [];
+  private tickCounter = 0;
 
-  public getState() {
+  public getState(): GpsSimulatorState {
+    const modesObj: Record<string, BusSimAnomalyMode> = {};
+    this.anomalyModes.forEach((mode, busId) => {
+      modesObj[busId] = mode;
+    });
     return {
       running: this.running,
       speed: this.speed,
       targetBusId: this.targetBusId,
+      anomalyModes: modesObj,
+      telemetryLogs: [...this.telemetryLogs],
     };
+  }
+
+  public getBusSimMode(busId: string): BusSimAnomalyMode {
+    return this.anomalyModes.get(busId) ?? 'normal';
   }
 
   public subscribe(listener: SimListener): () => void {
@@ -49,6 +78,19 @@ class GpsSimulator {
   private notify() {
     const state = this.getState();
     this.listeners.forEach((fn) => fn(state));
+  }
+
+  private pushTelemetryLog(entry: TelemetryPacketLog) {
+    this.telemetryLogs = [entry, ...this.telemetryLogs].slice(
+      0,
+      MAX_TELEMETRY_LOGS
+    );
+    this.notify();
+  }
+
+  public clearTelemetryLogs() {
+    this.telemetryLogs = [];
+    this.notify();
   }
 
   public setSpeed(speed: SimulationSpeed) {
@@ -100,8 +142,11 @@ class GpsSimulator {
     this.running = true;
     this.notify();
 
+    // Gửi nhịp đầu tiên ngay để người dùng thấy phản hồi tức thì
+    this.tick(true);
+
     this.timer = setInterval(() => {
-      this.tick();
+      this.tick(false);
     }, 1000);
   }
 
@@ -116,6 +161,14 @@ class GpsSimulator {
     this.notify();
   }
 
+  public resetAll() {
+    this.stop();
+    this.anomalyModes.clear();
+    this.telemetryLogs = [];
+    this.simTripIds.clear();
+    this.notify();
+  }
+
   public toggle(targetBusId: string | null = null) {
     if (this.running && this.targetBusId === targetBusId) {
       this.stop();
@@ -124,7 +177,225 @@ class GpsSimulator {
     }
   }
 
-  private tick() {
+  /**
+   * Chuyển kịch bản mô phỏng bất thường cho một xe cụ thể:
+   * - normal: Chạy bám sát tuyến đường bình thường
+   * - off_route: Giả lập xe rẽ lệch khỏi tuyến ~380m để kiểm tra cảnh báo lệch tuyến trên Server & Bản đồ
+   * - disconnected: Giả lập mất kết nối GPS / mất sóng 4G (đóng băng gói tin + đánh dấu offline ngay lập tức)
+   */
+  public setBusSimMode(
+    busId: string,
+    mode: BusSimAnomalyMode,
+    options?: { autoStartIfIdle?: boolean }
+  ) {
+    const snap = trackingStore.getSnapshot();
+    const bus = snap.buses.find((b) => b.id === busId);
+    if (!bus) return;
+
+    const busCode = toLiveBusCode(bus.id);
+    const route = snap.routes.find((r) => r.id === bus.routeId) ?? null;
+    const stops = snap.stops
+      .filter((s) => s.routeId === bus.routeId)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+    const waypoints: GeoPoint[] =
+      route && route.waypoints.length >= 2
+        ? route.waypoints
+        : stops.map((s) => ({ lat: s.lat, lng: s.lng }));
+
+    if (!this.simTripIds.has(bus.id)) {
+      this.simTripIds.set(bus.id, generateTripId(bus.id));
+    }
+    const tripId = this.simTripIds.get(bus.id)!;
+
+    this.anomalyModes.set(busId, mode);
+    this.dwellTicks.delete(busId);
+
+    if (mode === 'disconnected') {
+      // Đóng băng thiết bị GPS & phát gói đánh dấu mất kết nối cách đây 45s để cảnh báo hiện tức thời
+      const staleTs = Date.now() - 45_000;
+      trackingStore.updateBusTelemetry(bus.id, {
+        status: 'delayed',
+        speedKmh: 0,
+        lastUpdatedAt: new Date(staleTs).toISOString(),
+      });
+      void liveGpsService.publishLiveGps(
+        {
+          busId: busCode,
+          tripId,
+          lat: bus.currentLat,
+          lng: bus.currentLng,
+          speedKmh: 0,
+          heading: bus.heading,
+          accuracy: 25,
+          status: 'offline',
+          updatedAt: staleTs,
+        },
+        false
+      );
+
+      this.pushTelemetryLog({
+        id: `pkt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        busId: bus.id,
+        busCode,
+        plateNumber: bus.plateNumber,
+        lat: bus.currentLat,
+        lng: bus.currentLng,
+        speedKmh: 0,
+        heading: bus.heading,
+        timestamp: staleTs,
+        mode: 'disconnected',
+        serverOk: false,
+        httpStatus: 0,
+        serverLatencyMs: null,
+        deviationMeters: null,
+        isOffRoute: false,
+        note: 'Giả lập mất sóng 4G/GPS — Thiết bị ngừng truyền gói về server',
+      });
+      return;
+    }
+
+    // Chế độ 'off_route' hoặc quay về 'normal': tính ngay tọa độ mới & gửi gói lên server tức thì
+    const { point: basePoint, heading } =
+      waypoints.length >= 2
+        ? interpolateAlongPolyline(waypoints, bus.routeProgress)
+        : {
+            point: { lat: bus.currentLat, lng: bus.currentLng },
+            heading: bus.heading || 90,
+          };
+
+    const targetPoint =
+      mode === 'off_route'
+        ? computeOffRoutePoint(basePoint, heading, 380)
+        : basePoint;
+
+    const lat = Number(targetPoint.lat.toFixed(6));
+    const lng = Number(targetPoint.lng.toFixed(6));
+    const speedKmh = mode === 'off_route' ? 31.5 : Math.max(24, bus.speedKmh || 28);
+    const roundedHeading = Math.round(heading);
+    const nowTs = Date.now();
+
+    trackingStore.updateBusTelemetry(bus.id, {
+      status: mode === 'off_route' ? 'delayed' : 'running',
+      tripStatus: 'in_progress',
+      currentLat: lat,
+      currentLng: lng,
+      heading: roundedHeading,
+      speedKmh: Math.round(speedKmh),
+      lastUpdatedAt: new Date(nowTs).toISOString(),
+    });
+
+    void liveGpsService.publishLiveGps(
+      {
+        busId: busCode,
+        tripId,
+        lat,
+        lng,
+        speedKmh,
+        heading: roundedHeading,
+        accuracy: 9,
+        status: 'running',
+        updatedAt: nowTs,
+      },
+      true
+    );
+
+    const localEval = evaluateRouteDeviation(
+      { lat, lng },
+      route,
+      stops
+    );
+
+    void this.dispatchToServerAndLog({
+      busId: bus.id,
+      busCode,
+      plateNumber: bus.plateNumber,
+      tripId,
+      lat,
+      lng,
+      speedKmh,
+      heading: roundedHeading,
+      accuracy: 9,
+      status: 'running',
+      timestamp: nowTs,
+      mode,
+      routeWaypoints: waypoints,
+      alternativePaths: route?.alternativePaths?.map((a) => ({
+        id: a.id,
+        waypoints: a.waypoints,
+      })),
+      fallbackDeviationMeters: localEval.deviationMeters,
+      fallbackIsOffRoute: localEval.isOffRoute,
+    });
+
+    if (mode === 'off_route' && !this.running && options?.autoStartIfIdle) {
+      this.start(busId);
+      return;
+    }
+
+    this.notify();
+  }
+
+  private async dispatchToServerAndLog(params: {
+    busId: string;
+    busCode: string;
+    plateNumber: string;
+    tripId: string;
+    lat: number;
+    lng: number;
+    speedKmh: number;
+    heading: number;
+    accuracy: number;
+    status: 'running' | 'stopped' | 'completed' | 'offline';
+    timestamp: number;
+    mode: BusSimAnomalyMode;
+    routeWaypoints: GeoPoint[];
+    alternativePaths?: Array<{ id?: string; waypoints: GeoPoint[] }>;
+    fallbackDeviationMeters: number;
+    fallbackIsOffRoute: boolean;
+  }) {
+    const res = await postTelemetryToServer({
+      busId: params.busId,
+      busCode: params.busCode,
+      plateNumber: params.plateNumber,
+      tripId: params.tripId,
+      lat: params.lat,
+      lng: params.lng,
+      speedKmh: params.speedKmh,
+      heading: params.heading,
+      accuracy: params.accuracy,
+      status: params.status,
+      timestamp: params.timestamp,
+      routeWaypoints: params.routeWaypoints,
+      alternativePaths: params.alternativePaths,
+    });
+
+    const evalData = res.data?.evaluation;
+    this.pushTelemetryLog({
+      id: `pkt-${params.timestamp}-${Math.random().toString(36).slice(2, 6)}`,
+      busId: params.busId,
+      busCode: params.busCode,
+      plateNumber: params.plateNumber,
+      lat: params.lat,
+      lng: params.lng,
+      speedKmh: params.speedKmh,
+      heading: params.heading,
+      timestamp: params.timestamp,
+      mode: params.mode,
+      serverOk: res.ok,
+      httpStatus: res.httpStatus,
+      serverLatencyMs: res.latencyMs,
+      deviationMeters:
+        evalData?.deviationMeters ?? params.fallbackDeviationMeters,
+      isOffRoute: evalData?.isOffRoute ?? params.fallbackIsOffRoute,
+      note:
+        evalData?.isOffRoute
+          ? `Server phát hiện lệch tuyến +${evalData.deviationMeters}m`
+          : undefined,
+    });
+  }
+
+  private tick(forceServerPush = false) {
+    this.tickCounter += 1;
     const snap = trackingStore.getSnapshot();
     const activeBuses = snap.buses.filter((bus) => {
       if (!bus.routeId || bus.status === 'maintenance') return false;
@@ -136,8 +407,16 @@ class GpsSimulator {
       return;
     }
 
-    for (const bus of activeBuses) {
-      const route = snap.routes.find((r) => r.id === bus.routeId);
+    for (let idx = 0; idx < activeBuses.length; idx++) {
+      const bus = activeBuses[idx];
+      const mode = this.anomalyModes.get(bus.id) ?? 'normal';
+
+      // Xe đang ở kịch bản "Mất kết nối": ngừng gửi mọi gói GPS mới
+      if (mode === 'disconnected') {
+        continue;
+      }
+
+      const route = snap.routes.find((r) => r.id === bus.routeId) ?? null;
       const stops = snap.stops
         .filter((s) => s.routeId === bus.routeId)
         .sort((a, b) => a.orderIndex - b.orderIndex);
@@ -157,10 +436,11 @@ class GpsSimulator {
           return id;
         })();
 
-      // Dừng ngắn tại trạm để mô phỏng đón học sinh
+      // Dừng ngắn tại trạm để mô phỏng đón học sinh (chỉ khi đang chạy bình thường)
       const remainingDwell = this.dwellTicks.get(bus.id) ?? 0;
-      if (remainingDwell > 0) {
+      if (remainingDwell > 0 && mode === 'normal') {
         this.dwellTicks.set(bus.id, remainingDwell - 1);
+        const nowTs = Date.now();
         trackingStore.updateBusTelemetry(bus.id, {
           speedKmh: 0,
         });
@@ -174,7 +454,7 @@ class GpsSimulator {
             heading: bus.heading,
             accuracy: 8,
             status: 'stopped',
-            updatedAt: Date.now(),
+            updatedAt: nowTs,
           },
           false
         );
@@ -183,7 +463,7 @@ class GpsSimulator {
 
       const totalLenKm = Math.max(0.5, getPolylineLengthKm(waypoints));
       const baseSpeedKmh =
-        bus.status === 'delayed'
+        bus.status === 'delayed' && mode === 'normal'
           ? 16 + Math.random() * 6
           : 26 + Math.random() * 12;
 
@@ -193,11 +473,14 @@ class GpsSimulator {
       if (nextProgress >= 1) {
         // Tự động lưu bản ghi hành trình vừa hoàn thành vào Lịch sử chuyến đi
         const finishedBusCode = toLiveBusCode(bus.id);
-        const finishedTrail = liveGpsService.getLocalTrail(finishedBusCode, tripId);
+        const finishedTrail = liveGpsService.getLocalTrail(
+          finishedBusCode,
+          tripId
+        );
         if (finishedTrail.length >= 2) {
           const completedRecord = buildCompletedTripRecord({
             bus: { ...bus, routeProgress: 1 },
-            route: route ?? null,
+            route,
             stops,
             students: snap.students,
             trailPoints: finishedTrail,
@@ -210,11 +493,10 @@ class GpsSimulator {
 
         nextProgress = 0;
         this.dwellTicks.set(bus.id, 2);
-        // Khởi tạo tripId mới cho vòng lặp mới để vệt đường sạch đẹp
         this.simTripIds.set(bus.id, generateTripId(bus.id));
       }
 
-      const { point, heading } = interpolateAlongPolyline(
+      const { point: routePoint, heading } = interpolateAlongPolyline(
         waypoints,
         nextProgress
       );
@@ -224,14 +506,28 @@ class GpsSimulator {
         nextProgress
       );
 
-      if (nextStopIdx !== bus.currentStopIndex && nextProgress > 0.05) {
+      if (
+        mode === 'normal' &&
+        nextStopIdx !== bus.currentStopIndex &&
+        nextProgress > 0.05
+      ) {
         this.dwellTicks.set(bus.id, 2);
       }
 
-      const lat = Number(point.lat.toFixed(6));
-      const lng = Number(point.lng.toFixed(6));
+      // Nếu đang ở kịch bản "Lệch tuyến", dịch chuyển xe lệch ~380m ra khỏi hành lang tuyến
+      const emittedPoint =
+        mode === 'off_route'
+          ? computeOffRoutePoint(routePoint, heading, 380)
+          : routePoint;
+
+      const lat = Number(emittedPoint.lat.toFixed(6));
+      const lng = Number(emittedPoint.lng.toFixed(6));
       const roundedHeading = Math.round(heading);
       const roundedSpeed = Number(baseSpeedKmh.toFixed(1));
+      const accuracy = Math.round(6 + Math.random() * 7);
+      const nowTs = Date.now();
+      const busCode = toLiveBusCode(bus.id);
+      const activeTripId = this.simTripIds.get(bus.id) ?? tripId;
 
       trackingStore.updateBusTelemetry(bus.id, {
         currentLat: lat,
@@ -240,23 +536,57 @@ class GpsSimulator {
         speedKmh: Math.round(roundedSpeed),
         routeProgress: Number(nextProgress.toFixed(4)),
         currentStopIndex: nextStopIdx,
+        status: mode === 'off_route' ? 'delayed' : 'running',
+        lastUpdatedAt: new Date(nowTs).toISOString(),
       });
 
-      // Đồng bộ đồng thời vào Firebase RTDB / LiveGpsService (buses/{busId}/live & history)
+      // 1. Đồng bộ realtime lên Firebase RTDB / LiveGpsService (buses/{busId}/live & history)
       void liveGpsService.publishLiveGps(
         {
-          busId: toLiveBusCode(bus.id),
-          tripId: this.simTripIds.get(bus.id) ?? tripId,
+          busId: busCode,
+          tripId: activeTripId,
           lat,
           lng,
           speedKmh: roundedSpeed,
           heading: roundedHeading,
-          accuracy: Math.round(6 + Math.random() * 7),
+          accuracy,
           status: 'running',
-          updatedAt: Date.now(),
+          updatedAt: nowTs,
         },
         true
       );
+
+      // 2. Truyền gói tin (vị trí + thời gian) qua HTTP POST về Server (/api/gps/telemetry)
+      const shouldPushServer =
+        forceServerPush ||
+        mode === 'off_route' ||
+        this.targetBusId !== null ||
+        (this.tickCounter + idx) % 2 === 0;
+
+      if (shouldPushServer) {
+        const localEval = evaluateRouteDeviation({ lat, lng }, route, stops);
+        void this.dispatchToServerAndLog({
+          busId: bus.id,
+          busCode,
+          plateNumber: bus.plateNumber,
+          tripId: activeTripId,
+          lat,
+          lng,
+          speedKmh: roundedSpeed,
+          heading: roundedHeading,
+          accuracy,
+          status: 'running',
+          timestamp: nowTs,
+          mode,
+          routeWaypoints: waypoints,
+          alternativePaths: route?.alternativePaths?.map((a) => ({
+            id: a.id,
+            waypoints: a.waypoints,
+          })),
+          fallbackDeviationMeters: localEval.deviationMeters,
+          fallbackIsOffRoute: localEval.isOffRoute,
+        });
+      }
     }
   }
 }
