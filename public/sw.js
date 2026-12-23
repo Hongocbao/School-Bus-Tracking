@@ -1,4 +1,4 @@
-const CACHE_NAME = 'school-bus-pwa-v6';
+const CACHE_NAME = 'school-bus-pwa-v7';
 const STATIC_ASSETS = ['/', '/login', '/find-route', '/track', '/history', '/install', '/admin', '/driver', '/parent', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -38,6 +38,11 @@ self.addEventListener('fetch', (event) => {
         return cached || fetchPromise;
       })
     );
+    return;
+  }
+
+  // Bỏ qua các file tải về nhị phân lớn (APK) để trình duyệt tải trực tiếp mượt nhất
+  if (url.pathname.startsWith('/downloads/') || url.pathname.endsWith('.apk')) {
     return;
   }
 

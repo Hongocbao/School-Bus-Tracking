@@ -1,5 +1,5 @@
-import { GeoPoint, RouteAlternativePath } from '@/types';
-import { haversineDistanceKm } from './geoService';
+import { GeoPoint, GpsTrailPoint, RouteAlternativePath } from '@/types';
+import { calculateBearing, getPolylineLengthKm, haversineDistanceKm } from './geoService';
 
 export interface RoadRouteOption extends RouteAlternativePath {
   legDistancesKm: number[];
@@ -33,6 +33,29 @@ interface OsrmResponse {
 }
 
 const OSRM_BASE = 'https://router.project-osrm.org/route/v1/driving';
+const OSRM_MATCH_BASE = 'https://router.project-osrm.org/match/v1/driving';
+
+export interface SnappedTrailResult {
+  points: GpsTrailPoint[];
+  distanceKm: number;
+  source: 'osrm_match' | 'osrm_route' | 'raw';
+}
+
+interface OsrmMatching {
+  distance: number;
+  duration: number;
+  geometry?: {
+    type?: string;
+    coordinates?: [number, number][];
+  };
+}
+
+interface OsrmMatchResponse {
+  code?: string;
+  matchings?: OsrmMatching[];
+}
+
+const snappedTrailCache = new Map<string, SnappedTrailResult>();
 
 /** Giảm mật độ tọa độ mượt mà để lưu Firebase nhanh nhưng vẫn bám sát từng khúc cua */
 export function downsampleWaypoints(
@@ -308,4 +331,241 @@ export async function fetchRoadRouteOptions(
     label: idx === 0 ? 'Tuyến chính (Đề xuất)' : `Tuyến phụ ${idx} (Dự phòng)`,
     isPrimary: idx === 0,
   }));
+}
+
+/**
+ * Chọn tối đa maxAnchors điểm mấu chốt dọc vệt GPS (giữ đầu, cuối và các khúc cua lớn)
+ * để gửi OSRM khớp đường phố thật mà không vượt quá giới hạn URL.
+ */
+function pickTrailAnchors(
+  points: GpsTrailPoint[],
+  maxAnchors: number
+): GpsTrailPoint[] {
+  // 1. Lọc các điểm quá sát nhau (< 18m) trừ đầu/cuối
+  const deduped: GpsTrailPoint[] = [points[0]];
+  for (let i = 1; i < points.length - 1; i++) {
+    const prev = deduped[deduped.length - 1];
+    const distM = haversineDistanceKm(prev, points[i]) * 1000;
+    if (distM >= 18) {
+      deduped.push(points[i]);
+    }
+  }
+  const last = points[points.length - 1];
+  if (
+    deduped.length === 1 ||
+    haversineDistanceKm(deduped[deduped.length - 1], last) * 1000 >= 8
+  ) {
+    deduped.push(last);
+  }
+
+  if (deduped.length <= maxAnchors) return deduped;
+
+  const out: GpsTrailPoint[] = [deduped[0]];
+  const step = (deduped.length - 1) / (maxAnchors - 1);
+  for (let i = 1; i < maxAnchors - 1; i++) {
+    out.push(deduped[Math.round(i * step)]);
+  }
+  out.push(deduped[deduped.length - 1]);
+  return out;
+}
+
+/** Ánh xạ lại thời gian, tốc độ đo thực tế và góc hướng từ vệt GPS gốc lên đường phố OSRM đã khớp */
+function mapTelemetryOntoRoadCoords(
+  roadCoords: [number, number][],
+  rawPoints: GpsTrailPoint[]
+): GpsTrailPoint[] {
+  const simplifiedGeo = downsampleWaypoints(
+    roadCoords.map(([lng, lat]) => ({ lat, lng })),
+    240
+  );
+  if (simplifiedGeo.length < 2) return rawPoints;
+
+  // Tính lũy tích quãng đường trên đường đã khớp
+  const cumDist: number[] = [0];
+  for (let i = 1; i < simplifiedGeo.length; i++) {
+    cumDist.push(
+      cumDist[i - 1] + haversineDistanceKm(simplifiedGeo[i - 1], simplifiedGeo[i])
+    );
+  }
+  const totalDist = cumDist[cumDist.length - 1] || 1;
+  const rawLastIdx = Math.max(1, rawPoints.length - 1);
+
+  return simplifiedGeo.map((pt, idx) => {
+    const frac = totalDist > 0 ? cumDist[idx] / totalDist : idx / (simplifiedGeo.length - 1);
+    const rawFloatIdx = frac * rawLastIdx;
+    const lo = Math.min(rawLastIdx, Math.floor(rawFloatIdx));
+    const hi = Math.min(rawLastIdx, Math.ceil(rawFloatIdx));
+    const alpha = rawFloatIdx - lo;
+    const pLo = rawPoints[lo];
+    const pHi = rawPoints[hi];
+
+    const updatedAt = Math.round(
+      pLo.updatedAt + (pHi.updatedAt - pLo.updatedAt) * alpha
+    );
+    const speedKmh = Number(
+      (pLo.speedKmh + (pHi.speedKmh - pLo.speedKmh) * alpha).toFixed(1)
+    );
+    const accuracy = Math.round(
+      pLo.accuracy + (pHi.accuracy - pLo.accuracy) * alpha
+    );
+    const nextPt = simplifiedGeo[Math.min(simplifiedGeo.length - 1, idx + 1)];
+    const prevPt = simplifiedGeo[Math.max(0, idx - 1)];
+    const heading =
+      idx < simplifiedGeo.length - 1
+        ? Math.round(calculateBearing(pt, nextPt))
+        : Math.round(calculateBearing(prevPt, pt));
+
+    return {
+      lat: pt.lat,
+      lng: pt.lng,
+      speedKmh,
+      heading,
+      accuracy,
+      updatedAt,
+    };
+  });
+}
+
+async function queryOsrmMatch(
+  anchors: GpsTrailPoint[]
+): Promise<[number, number][] | null> {
+  if (anchors.length < 2) return null;
+  const coordStr = anchors
+    .map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`)
+    .join(';');
+  const radiuses = anchors.map(() => '50').join(';');
+  const url = `${OSRM_MATCH_BASE}/${coordStr}?overview=full&geometries=geojson&gaps=ignore&tidy=true&radiuses=${radiuses}`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as OsrmMatchResponse;
+    if (
+      data.code !== 'Ok' ||
+      !Array.isArray(data.matchings) ||
+      data.matchings.length !== 1
+    ) {
+      return null;
+    }
+    const coords = data.matchings[0]?.geometry?.coordinates;
+    return coords && coords.length >= 2 ? coords : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function queryOsrmTrailRoute(
+  anchors: GpsTrailPoint[]
+): Promise<[number, number][] | null> {
+  if (anchors.length < 2) return null;
+  const coordStr = anchors
+    .map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`)
+    .join(';');
+  const url = `${OSRM_BASE}/${coordStr}?overview=full&geometries=geojson&alternatives=false&continue_straight=false`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7500);
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as OsrmResponse;
+    const coords = data.routes?.[0]?.geometry?.coordinates;
+    return data.code === 'Ok' && coords && coords.length >= 2 ? coords : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Khớp vệt GPS thực tế (kể cả khi tài xế rẽ sang tuyến đường khác so với lộ trình Admin thiết kế
+ * hoặc bị thưa điểm GPS) vào ĐÚNG ĐƯỜNG PHỐ THẬT trên OpenStreetMap bằng OSRM Map Matching + Routing.
+ * Tránh tuyệt đối hiện tượng vẽ đường thẳng "xuyên lục địa" cắt ngang nhà dân/sông ngòi.
+ */
+export async function snapTrailToRoads(
+  rawPoints: GpsTrailPoint[]
+): Promise<SnappedTrailResult> {
+  if (!rawPoints || rawPoints.length < 2) {
+    return {
+      points: rawPoints ?? [],
+      distanceKm: getPolylineLengthKm(rawPoints ?? []),
+      source: 'raw',
+    };
+  }
+
+  const first = rawPoints[0];
+  const mid = rawPoints[Math.floor(rawPoints.length / 2)];
+  const last = rawPoints[rawPoints.length - 1];
+  const cacheKey = `${rawPoints.length}:${first.lat.toFixed(4)},${first.lng.toFixed(
+    4
+  )}:${mid.lat.toFixed(4)},${mid.lng.toFixed(4)}:${last.lat.toFixed(
+    4
+  )},${last.lng.toFixed(4)}`;
+
+  const cached = snappedTrailCache.get(cacheKey);
+  if (cached) return cached;
+
+  const anchors = pickTrailAnchors(rawPoints, 42);
+  if (anchors.length < 2) {
+    const rawRes: SnappedTrailResult = {
+      points: rawPoints,
+      distanceKm: getPolylineLengthKm(rawPoints),
+      source: 'raw',
+    };
+    return rawRes;
+  }
+
+  // Kiểm tra khoảng hở lớn nhất giữa 2 điểm liên tiếp
+  let maxGapMeters = 0;
+  for (let i = 1; i < anchors.length; i++) {
+    const g = haversineDistanceKm(anchors[i - 1], anchors[i]) * 1000;
+    if (g > maxGapMeters) maxGapMeters = g;
+  }
+
+  // 1. Thử OSRM Map Matching nếu vệt GPS tương đối đều (không nhảy hở quá lớn)
+  if (anchors.length >= 3 && maxGapMeters <= 320) {
+    const matchedCoords = await queryOsrmMatch(anchors);
+    if (matchedCoords && matchedCoords.length >= 2) {
+      const snapped = mapTelemetryOntoRoadCoords(matchedCoords, rawPoints);
+      const res: SnappedTrailResult = {
+        points: snapped,
+        distanceKm: Number(getPolylineLengthKm(snapped).toFixed(2)),
+        source: 'osrm_match',
+      };
+      snappedTrailCache.set(cacheKey, res);
+      return res;
+    }
+  }
+
+  // 2. Fallback OSRM Route qua tối đa 22 điểm mấu chốt — đảm bảo 100% bám sát đường thật kể cả khi rẽ đường khác hoặc thưa điểm
+  const routeAnchors = pickTrailAnchors(rawPoints, 22);
+  const routedCoords = await queryOsrmTrailRoute(routeAnchors);
+  if (routedCoords && routedCoords.length >= 2) {
+    const snapped = mapTelemetryOntoRoadCoords(routedCoords, rawPoints);
+    const res: SnappedTrailResult = {
+      points: snapped,
+      distanceKm: Number(getPolylineLengthKm(snapped).toFixed(2)),
+      source: 'osrm_route',
+    };
+    snappedTrailCache.set(cacheKey, res);
+    return res;
+  }
+
+  const fallbackRes: SnappedTrailResult = {
+    points: rawPoints,
+    distanceKm: Number(getPolylineLengthKm(rawPoints).toFixed(2)),
+    source: 'raw',
+  };
+  return fallbackRes;
 }

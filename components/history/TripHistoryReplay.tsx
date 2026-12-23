@@ -28,10 +28,16 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import {
   formatCompassDirection,
   getPolylineLengthKm,
+  snapTrailToRoads,
   toLiveBusCode,
   tripHistoryService,
 } from '@/services';
-import { Bus, CompletedTripRecord, TripRecordSource } from '@/types';
+import {
+  Bus,
+  CompletedTripRecord,
+  GpsTrailPoint,
+  TripRecordSource,
+} from '@/types';
 import { cn, formatTime } from '@/lib/utils';
 
 type PlaybackSpeed = 1 | 2 | 5 | 10;
@@ -144,10 +150,16 @@ export function TripHistoryReplay({
     null
   );
 
-  // Trạng thái phát lại (Playback)
+  // Trạng thái phát lại (Playback) & Khớp đường phố thật (OSRM Road Snapping)
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(2);
   const [cursorIndex, setCursorIndex] = useState(0);
+  const [snapToRoadEnabled, setSnapToRoadEnabled] = useState(true);
+  const [snappingRoad, setSnappingRoad] = useState(false);
+  const [snappedPath, setSnappedPath] = useState<GpsTrailPoint[] | null>(null);
+  const [snappedSource, setSnappedSource] = useState<
+    'osrm_match' | 'osrm_route' | 'raw'
+  >('raw');
 
   // Lọc danh sách chuyến theo đúng phân quyền
   const scopedTrips = useMemo(() => {
@@ -185,52 +197,90 @@ export function TripHistoryReplay({
   const selectedTrip =
     scopedTrips.find((t) => t.id === selectedTripId) ?? scopedTrips[0] ?? null;
 
-  // Vòng lặp phát lại mượt mà dọc theo tọa độ GPS đã lưu
+  // Tự động khớp đường đi thực tế (kể cả khi tài xế đi tuyến khác so với Admin thiết kế) bám sát đường phố thật OSRM
   useEffect(() => {
-    if (!isPlaying || !selectedTrip || selectedTrip.path.length < 2) return;
-    const intervalMs = Math.max(90, Math.round(700 / playbackSpeed));
+    let cancelled = false;
+    if (!selectedTrip || selectedTrip.path.length < 2) {
+      setSnappedPath(null);
+      setSnappedSource('raw');
+      setSnappingRoad(false);
+      return;
+    }
+    setSnappingRoad(true);
+    void snapTrailToRoads(selectedTrip.path)
+      .then((res) => {
+        if (cancelled) return;
+        setSnappedPath(res.points);
+        setSnappedSource(res.source);
+        setCursorIndex((prev) => {
+          // Nếu đang ở cuối đường cũ thì giữ ở cuối đường mới
+          if (prev >= selectedTrip.path.length - 1 || prev === 0) {
+            return Math.max(0, res.points.length - 1);
+          }
+          return Math.min(prev, res.points.length - 1);
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setSnappingRoad(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTrip]);
+
+  const activePath = useMemo(() => {
+    if (!selectedTrip) return [];
+    if (snapToRoadEnabled && snappedPath && snappedPath.length >= 2) {
+      return snappedPath;
+    }
+    return selectedTrip.path;
+  }, [selectedTrip, snapToRoadEnabled, snappedPath]);
+
+  // Vòng lặp phát lại mượt mà dọc theo tọa độ bám đường phố thật
+  useEffect(() => {
+    if (!isPlaying || activePath.length < 2) return;
+    const intervalMs = Math.max(60, Math.round(520 / playbackSpeed));
     const timer = setInterval(() => {
       setCursorIndex((prev) => {
-        if (prev >= selectedTrip.path.length - 1) {
+        if (prev >= activePath.length - 1) {
           setIsPlaying(false);
-          return selectedTrip.path.length - 1;
+          return activePath.length - 1;
         }
         return prev + 1;
       });
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [isPlaying, playbackSpeed, selectedTrip]);
+  }, [isPlaying, playbackSpeed, activePath.length]);
 
   const handleSelectTrip = (trip: CompletedTripRecord) => {
     setSelectedTripId(trip.id);
     setIsPlaying(false);
+    setSnappedPath(null);
     setCursorIndex(Math.max(0, trip.path.length - 1));
   };
 
   const handleTogglePlay = () => {
-    if (!selectedTrip || selectedTrip.path.length < 2) return;
+    if (activePath.length < 2) return;
     if (isPlaying) {
       setIsPlaying(false);
       return;
     }
-    if (cursorIndex >= selectedTrip.path.length - 1) {
+    if (cursorIndex >= activePath.length - 1) {
       setCursorIndex(0);
     }
     setIsPlaying(true);
   };
 
   const activePoint =
-    selectedTrip && selectedTrip.path.length > 0
-      ? selectedTrip.path[
-          Math.min(cursorIndex, selectedTrip.path.length - 1)
-        ]
+    activePath.length > 0
+      ? activePath[Math.min(cursorIndex, activePath.length - 1)]
       : null;
 
   const partialPath = useMemo(() => {
-    if (!selectedTrip) return [];
-    const endIdx = Math.min(cursorIndex + 1, selectedTrip.path.length);
-    return selectedTrip.path.slice(0, Math.max(1, endIdx));
-  }, [selectedTrip, cursorIndex]);
+    if (activePath.length === 0) return [];
+    const endIdx = Math.min(cursorIndex + 1, activePath.length);
+    return activePath.slice(0, Math.max(1, endIdx));
+  }, [activePath, cursorIndex]);
 
   const distanceAtCursorKm = useMemo(
     () => getPolylineLengthKm(partialPath),
@@ -270,13 +320,13 @@ export function TripHistoryReplay({
       heading: activePoint.heading,
       currentStopIndex: 0,
       routeProgress:
-        selectedTrip.path.length > 1
-          ? cursorIndex / (selectedTrip.path.length - 1)
+        activePath.length > 1
+          ? cursorIndex / (activePath.length - 1)
           : 1,
       tripStartedAt: new Date(selectedTrip.startedAt).toISOString(),
       lastUpdatedAt: new Date(activePoint.updatedAt).toISOString(),
     };
-  }, [selectedTrip, activePoint, isPlaying, cursorIndex]);
+  }, [selectedTrip, activePoint, isPlaying, cursorIndex, activePath.length]);
 
   return (
     <div
@@ -552,16 +602,41 @@ export function TripHistoryReplay({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSnapToRoadEnabled((v) => !v);
+                        setIsPlaying(false);
+                      }}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition',
+                        snapToRoadEnabled
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      )}
+                    >
+                      <RouteIcon className="h-3.5 w-3.5" />
+                      <span>
+                        {snappingRoad
+                          ? 'Đang khớp đường phố...'
+                          : snapToRoadEnabled
+                            ? snappedSource === 'raw'
+                              ? 'Bám đường thật: Bật'
+                              : 'Đã bám đường thật (OSRM)'
+                            : 'Đang xem GPS thô'}
+                      </span>
+                    </button>
+
                     {canDelete &&
                       selectedTrip.routeId &&
-                      selectedTrip.path.length >= 2 && (
+                      activePath.length >= 2 && (
                         <button
                           type="button"
                           onClick={() => {
                             if (!selectedTrip.routeId) return;
                             void updateRouteWaypoints(
                               selectedTrip.routeId,
-                              selectedTrip.path.map((p) => ({
+                              activePath.map((p) => ({
                                 lat: p.lat,
                                 lng: p.lng,
                               }))
@@ -700,10 +775,10 @@ export function TripHistoryReplay({
                     <input
                       type="range"
                       min={0}
-                      max={Math.max(0, selectedTrip.path.length - 1)}
+                      max={Math.max(0, activePath.length - 1)}
                       value={Math.min(
                         cursorIndex,
-                        Math.max(0, selectedTrip.path.length - 1)
+                        Math.max(0, activePath.length - 1)
                       )}
                       onChange={(e) => {
                         setIsPlaying(false);

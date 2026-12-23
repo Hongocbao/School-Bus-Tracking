@@ -45,6 +45,7 @@ import {
   getPolylineLengthKm,
   haversineDistanceKm,
   liveGpsService,
+  snapTrailToRoads,
   toLiveBusCode,
   toStoreBusId,
 } from '@/services';
@@ -116,6 +117,9 @@ export function LiveTrackViewer() {
   );
   const [livePayload, setLivePayload] = useState<LiveGpsPayload | null>(null);
   const [trailPoints, setTrailPoints] = useState<GpsTrailPoint[]>([]);
+  const [snappedTrailPoints, setSnappedTrailPoints] = useState<GpsTrailPoint[]>(
+    []
+  );
   const [showTrail, setShowTrail] = useState(true);
   const [followBus, setFollowBus] = useState(true);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -218,6 +222,7 @@ export function LiveTrackViewer() {
   useEffect(() => {
     if (!livePayload?.tripId) {
       setTrailPoints([]);
+      setSnappedTrailPoints([]);
       return;
     }
     const unsub = liveGpsService.subscribeHistory(
@@ -229,6 +234,29 @@ export function LiveTrackViewer() {
     );
     return () => unsub();
   }, [busCode, livePayload?.tripId]);
+
+  // Tự động khớp vệt GPS sống vào đường phố thật (OSRM) để không vẽ đường thẳng xuyên nhà khi xe đi đường khác / rẽ hướng
+  useEffect(() => {
+    if (trailPoints.length < 2) {
+      setSnappedTrailPoints(trailPoints);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void snapTrailToRoads(trailPoints).then((res) => {
+        if (!cancelled && res.points.length >= 2) {
+          setSnappedTrailPoints(res.points);
+        }
+      });
+    }, 900);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [trailPoints]);
+
+  const renderedTrailPoints =
+    snappedTrailPoints.length >= 2 ? snappedTrailPoints : trailPoints;
 
   // Ghép thông tin xe & tuyến từ store (nếu trùng bus-01/bus-02/bus-03)
   const storeBus = useMemo(() => {
@@ -914,7 +942,7 @@ export function LiveTrackViewer() {
             stops={routeStops}
             selectedBusId={effectiveBus.id}
             followSelectedBus={followBus}
-            trailPoints={showTrail ? trailPoints : []}
+            trailPoints={showTrail ? renderedTrailPoints : []}
             accuracyCircle={
               livePayload
                 ? {

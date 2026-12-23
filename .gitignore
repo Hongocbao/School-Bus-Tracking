@@ -28,3 +28,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# android native companion build artifacts
+android-driver-app/.gradle/
+android-driver-app/build/
+android-driver-app/app/build/
+android-driver-app/local.properties

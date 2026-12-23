@@ -38,12 +38,40 @@ export interface VoiceCallRecord {
 const CALL_TTL_MS = 45_000;
 const DEVICE_ID_KEY = 'school_bus_call_device_id_v1';
 
-export const RTC_ICE_CONFIG: RTCConfiguration = {
-  iceServers: [
+function buildIceServers(): RTCIceServer[] {
+  const servers: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-  ],
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:openrelay.metered.ca:80' },
+    // Máy chủ TURN Relay miễn phí (UDP & TCP) để vượt NAT mạng di động 3G/4G/Wi-Fi trường học
+    {
+      urls: [
+        'turn:openrelay.metered.ca:80',
+        'turn:openrelay.metered.ca:80?transport=tcp',
+      ],
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+  ];
+
+  const customTurnUrl = process.env.NEXT_PUBLIC_TURN_URL?.trim();
+  if (customTurnUrl) {
+    servers.unshift({
+      urls: customTurnUrl,
+      username: process.env.NEXT_PUBLIC_TURN_USERNAME?.trim() || undefined,
+      credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL?.trim() || undefined,
+    });
+  }
+
+  return servers;
+}
+
+export const RTC_ICE_CONFIG: RTCConfiguration = {
+  iceServers: buildIceServers(),
+  iceCandidatePoolSize: 6,
+  bundlePolicy: 'max-bundle',
+  rtcpMuxPolicy: 'require',
 };
 
 export function getCallDeviceId(): string {

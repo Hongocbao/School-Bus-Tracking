@@ -20,6 +20,23 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      {
+        source: '/downloads/:file*.apk',
+        headers: [
+          {
+            key: 'Content-Type',
+            value: 'application/vnd.android.package-archive',
+          },
+          {
+            key: 'Content-Disposition',
+            value: 'attachment; filename="school-bus-driver.apk"',
+          },
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=3600',
+          },
+        ],
+      },
     ];
   },
 };

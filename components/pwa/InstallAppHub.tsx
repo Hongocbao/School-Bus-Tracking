@@ -181,9 +181,18 @@ export function InstallAppHub() {
                     className="inline-flex min-h-12 items-center gap-2 rounded-2xl bg-amber-500 px-6 py-3 text-sm font-extrabold text-slate-950 shadow-md transition hover:bg-amber-400"
                   >
                     <MonitorDown className="h-5 w-5" />
-                    <span>Xem hướng dẫn cài cho thiết bị này</span>
+                    <span>Xem hướng dẫn cài PWA</span>
                   </a>
                 )}
+
+                <a
+                  href="/downloads/school-bus-driver.apk"
+                  download="school-bus-driver.apk"
+                  className="inline-flex min-h-12 items-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-md transition hover:bg-emerald-400"
+                >
+                  <Smartphone className="h-5 w-5" />
+                  <span>Tải App Android (.apk)</span>
+                </a>
 
                 <Link
                   href={session ? `/${session.role}` : '/login'}
@@ -239,6 +248,100 @@ export function InstallAppHub() {
                   <span>Tải ảnh QR</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+
+        {/* App Android gốc (.apk) — Ghi GPS chạy nền ngay cả khi tắt màn hình */}
+        <div
+          id="android-apk"
+          className="overflow-hidden rounded-3xl border-2 border-emerald-300 bg-gradient-to-br from-emerald-50 via-white to-teal-50/70 p-6 shadow-sm"
+        >
+          <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-center">
+            <div className="space-y-2.5 lg:max-w-2xl">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-extrabold text-white">
+                  <Smartphone className="h-3.5 w-3.5" />
+                  DÀNH CHO TÀI XẾ ANDROID • BẢN NATIVE (.APK)
+                </span>
+                <span className="rounded-full border border-emerald-200 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800">
+                  Khóa màn hình vẫn ghi GPS 100%
+                </span>
+              </div>
+
+              <h2 className="text-xl font-extrabold tracking-tight text-slate-900">
+                App Android Tài Xế gốc (.apk) — Chạy GPS ngầm Foreground Service
+              </h2>
+              <p className="text-sm leading-relaxed text-slate-600">
+                Khác với trình duyệt web (dễ bị Android tạm ngủ GPS khi bạn bấm nút khóa tắt màn hình), bản ứng dụng Android gốc sử dụng{' '}
+                <strong>Foreground Location Service + WakeLock</strong> để liên tục phát tọa độ lên bản đồ thời gian thực và{' '}
+                <strong>tự động lưu lại toàn bộ lộ trình vào Lịch sử (/history)</strong> ngay cả khi bỏ điện thoại trong túi quần và tắt màn hình.
+              </p>
+
+              <div className="flex flex-wrap gap-2 pt-1 text-[11.5px] font-bold text-slate-700">
+                <span className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1">
+                  <Radio className="h-3.5 w-3.5 text-emerald-600" />
+                  Android 8.0+
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1">
+                  <History className="h-3.5 w-3.5 text-blue-600" />
+                  Tự lưu chuyến vào /history
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1">
+                  <Wifi className="h-3.5 w-3.5 text-amber-600" />
+                  Lưu tạm khi mất 3G/4G &amp; tự đồng bộ bù
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  Tích hợp sẵn giao diện Tài xế &amp; Điểm danh
+                </span>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-col gap-2.5 sm:items-end">
+              <a
+                href="/downloads/school-bus-driver.apk"
+                download="school-bus-driver.apk"
+                className="inline-flex min-h-13 items-center justify-center gap-2.5 rounded-2xl bg-emerald-600 px-6 py-3.5 text-sm font-extrabold text-white shadow-md transition hover:bg-emerald-700"
+              >
+                <Download className="h-5 w-5" />
+                <span>Tải ngay school-bus-driver.apk</span>
+              </a>
+              <p className="text-center font-mono text-[11px] text-slate-500 sm:text-right">
+                Gói cài đặt: com.hutech.schoolbus • Miễn phí
+              </p>
+            </div>
+          </div>
+
+          {/* 3 bước thiết lập App Android để không bị tắt GPS */}
+          <div className="mt-5 grid grid-cols-1 gap-3 border-t border-emerald-200/80 pt-4 md:grid-cols-3">
+            <div className="rounded-2xl border border-emerald-200/70 bg-white/90 p-3.5">
+              <p className="text-xs font-extrabold text-emerald-800">
+                Bước 1: Cài file APK vừa tải
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                Mở file <strong>school-bus-driver.apk</strong> trong mục Tải xuống. Nếu máy hỏi, bật{' '}
+                <em>Cho phép cài ứng dụng từ nguồn này</em> rồi bấm <strong>Cài đặt</strong>.
+              </p>
+            </div>
+            <div className="rounded-2xl border border-emerald-200/70 bg-white/90 p-3.5">
+              <p className="text-xs font-extrabold text-emerald-800">
+                Bước 2: Cấp quyền Vị trí &ldquo;Luôn cho phép&rdquo;
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                Trong app, bấm nút <strong>Cấp quyền vị trí nền</strong> → chọn{' '}
+                <strong>Luôn cho phép (Allow all the time)</strong> và bấm{' '}
+                <strong>Bỏ qua tối ưu pin</strong>.
+              </p>
+            </div>
+            <div className="rounded-2xl border border-emerald-200/70 bg-white/90 p-3.5">
+              <p className="text-xs font-extrabold text-emerald-800">
+                Bước 3: Bấm Bắt đầu &amp; khóa màn hình chạy
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                Chọn xe (VD: <strong>BUS-01</strong>) → bấm <strong>BẮT ĐẦU GHI GPS NỀN</strong>. Bạn có thể tắt hẳn màn hình chạy ngoài đường; về đến nơi bấm{' '}
+                <strong>Kết thúc &amp; lưu</strong> để xem lại trên <code>/history</code>.
+              </p>
             </div>
           </div>
         </div>

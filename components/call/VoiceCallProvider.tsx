@@ -22,6 +22,7 @@ import {
   PhoneOff,
   ShieldAlert,
   Volume2,
+  VolumeX,
   Wifi,
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
@@ -68,6 +69,37 @@ function formatCallDuration(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+/** Phát một âm báo ngắn nhẹ bằng Web Audio (chạy trong user gesture để mở khóa loa di động) */
+function playSoftTone(freq = 580, durationMs = 110) {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(
+      0.001,
+      ctx.currentTime + durationMs / 1000
+    );
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + durationMs / 1000);
+    setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, durationMs + 120);
+  } catch {
+    // Bỏ qua nếu thiết bị tắt âm thanh
+  }
+}
+
 export function VoiceCallProvider({
   children,
 }: {
@@ -88,33 +120,165 @@ export function VoiceCallProvider({
   const [callStage, setCallStage] = useState<
     'idle' | 'ringing' | 'connecting' | 'connected'
   >('idle');
+  const [iceStatusText, setIceStatusText] = useState<string>('');
   const [callError, setCallError] = useState<string | null>(null);
   const [micMuted, setMicMuted] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [audioPlayBlocked, setAudioPlayBlocked] = useState(false);
+  const [localAudioLevel, setLocalAudioLevel] = useState(0);
+  const [remoteAudioLevel, setRemoteAudioLevel] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const remoteCandidateQueueRef = useRef<RTCIceCandidateInit[]>([]);
+  const remoteDescAppliedRef = useRef(false);
   const unsubCallRef = useRef<(() => void) | null>(null);
   const unsubCandRef = useRef<(() => void) | null>(null);
   const ringTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const meterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const meterCtxRef = useRef<AudioContext | null>(null);
   const activeCallIdRef = useRef<string | null>(null);
+
+  const stopAudioMeters = useCallback(() => {
+    if (meterTimerRef.current) {
+      clearInterval(meterTimerRef.current);
+      meterTimerRef.current = null;
+    }
+    if (meterCtxRef.current) {
+      void meterCtxRef.current.close().catch(() => undefined);
+      meterCtxRef.current = null;
+    }
+    setLocalAudioLevel(0);
+    setRemoteAudioLevel(0);
+  }, []);
+
+  /** Đo biên độ sóng âm thanh thực tế của Mic & Loa đối phương (KHÔNG nối ra loa để giữ nguyên khử vọng AEC) */
+  const startAudioMeters = useCallback(
+    (localStream: MediaStream | null, remoteStream: MediaStream | null) => {
+      stopAudioMeters();
+      if (typeof window === 'undefined') return;
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => undefined);
+        }
+        meterCtxRef.current = ctx;
+
+        let localAnalyser: AnalyserNode | null = null;
+        let remoteAnalyser: AnalyserNode | null = null;
+
+        if (localStream && localStream.getAudioTracks().length > 0) {
+          const src = ctx.createMediaStreamSource(localStream);
+          localAnalyser = ctx.createAnalyser();
+          localAnalyser.fftSize = 256;
+          src.connect(localAnalyser);
+        }
+
+        if (remoteStream && remoteStream.getAudioTracks().length > 0) {
+          const src = ctx.createMediaStreamSource(remoteStream);
+          remoteAnalyser = ctx.createAnalyser();
+          remoteAnalyser.fftSize = 256;
+          src.connect(remoteAnalyser);
+        }
+
+        const bufL = new Uint8Array(128);
+        const bufR = new Uint8Array(128);
+
+        meterTimerRef.current = setInterval(() => {
+          if (localAnalyser) {
+            localAnalyser.getByteTimeDomainData(bufL);
+            let peak = 0;
+            for (let i = 0; i < bufL.length; i++) {
+              const v = Math.abs(bufL[i] - 128);
+              if (v > peak) peak = v;
+            }
+            setLocalAudioLevel(Math.min(100, Math.round((peak / 48) * 100)));
+          }
+          if (remoteAnalyser) {
+            remoteAnalyser.getByteTimeDomainData(bufR);
+            let peak = 0;
+            for (let i = 0; i < bufR.length; i++) {
+              const v = Math.abs(bufR[i] - 128);
+              if (v > peak) peak = v;
+            }
+            setRemoteAudioLevel(Math.min(100, Math.round((peak / 48) * 100)));
+          }
+        }, 180);
+      } catch {
+        // Không ảnh hưởng luồng nghe gọi chính nếu trình duyệt hạn chế AudioContext
+      }
+    },
+    [stopAudioMeters]
+  );
+
+  /** Cố gắng phát âm thanh ra loa — nếu trình duyệt di động chặn autoplay sẽ bật nút 1 chạm Bật loa */
+  const ensureRemoteAudioPlaying = useCallback(async () => {
+    const audioEl = remoteAudioRef.current;
+    const stream = remoteStreamRef.current;
+    if (!audioEl) return;
+
+    if (stream && audioEl.srcObject !== stream) {
+      audioEl.srcObject = stream;
+    }
+    audioEl.muted = false;
+    audioEl.volume = 1;
+    setSpeakerMuted(false);
+
+    try {
+      await audioEl.play();
+      setAudioPlayBlocked(false);
+    } catch {
+      setAudioPlayBlocked(true);
+    }
+  }, []);
+
+  /** Đẩy toàn bộ ICE candidate đã nhận sớm trước khi setRemoteDescription hoàn tất */
+  const flushQueuedRemoteCandidates = useCallback(async (pc: RTCPeerConnection) => {
+    const queued = [...remoteCandidateQueueRef.current];
+    remoteCandidateQueueRef.current = [];
+    for (const cand of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {
+        // Bỏ qua candidate đã hết hạn
+      }
+    }
+  }, []);
 
   const cleanupPeer = useCallback(() => {
     if (ringTimerRef.current) {
       clearTimeout(ringTimerRef.current);
       ringTimerRef.current = null;
     }
+    if (disconnectTimerRef.current) {
+      clearTimeout(disconnectTimerRef.current);
+      disconnectTimerRef.current = null;
+    }
+    stopAudioMeters();
+
     unsubCallRef.current?.();
     unsubCallRef.current = null;
     unsubCandRef.current?.();
     unsubCandRef.current = null;
+
+    remoteCandidateQueueRef.current = [];
+    remoteDescAppliedRef.current = false;
 
     if (pcRef.current) {
       try {
         pcRef.current.onicecandidate = null;
         pcRef.current.ontrack = null;
         pcRef.current.onconnectionstatechange = null;
+        pcRef.current.oniceconnectionstatechange = null;
         pcRef.current.close();
       } catch {
         // Bỏ qua lỗi khi đóng PeerConnection
@@ -127,25 +291,33 @@ export function VoiceCallProvider({
       localStreamRef.current = null;
     }
 
+    if (remoteStreamRef.current) {
+      remoteStreamRef.current.getTracks().forEach((t) => t.stop());
+      remoteStreamRef.current = null;
+    }
+
     if (remoteAudioRef.current) {
+      remoteAudioRef.current.pause();
       remoteAudioRef.current.srcObject = null;
     }
 
     activeCallIdRef.current = null;
     setActiveCall(null);
     setCallStage('idle');
+    setIceStatusText('');
     setMicMuted(false);
+    setSpeakerMuted(false);
+    setAudioPlayBlocked(false);
     setElapsedSec(0);
-  }, []);
+  }, [stopAudioMeters]);
 
-  // Dọn dẹp tài nguyên mic & kết nối khi unmount
   useEffect(() => {
     return () => {
       cleanupPeer();
     };
   }, [cleanupPeer]);
 
-  // Đếm thời lượng cuộc gọi khi đã kết nối
+  // Đếm thời lượng thực tế chỉ khi đường truyền âm thanh ICE đã kết nối
   useEffect(() => {
     if (callStage !== 'connected') {
       setElapsedSec(0);
@@ -191,6 +363,92 @@ export function VoiceCallProvider({
     [cleanupPeer]
   );
 
+  /** Gắn listener media & trạng thái ICE chuẩn xác cho cả Caller và Callee */
+  const attachPeerHandlers = useCallback(
+    (pc: RTCPeerConnection, localStream: MediaStream) => {
+      const remoteStream = new MediaStream();
+      remoteStreamRef.current = remoteStream;
+
+      if (remoteAudioRef.current) {
+        remoteAudioRef.current.srcObject = remoteStream;
+        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.volume = 1;
+      }
+
+      pc.ontrack = (event) => {
+        const incomingTracks =
+          event.streams?.[0]?.getAudioTracks() ??
+          (event.track ? [event.track] : []);
+
+        for (const track of incomingTracks) {
+          if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
+            remoteStream.addTrack(track);
+          }
+          track.onunmute = () => {
+            void ensureRemoteAudioPlaying();
+          };
+        }
+
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = remoteStream;
+          void ensureRemoteAudioPlaying();
+        }
+        startAudioMeters(localStream, remoteStream);
+      };
+
+      const handleConnectionHealth = () => {
+        const ice = pc.iceConnectionState;
+        const conn = pc.connectionState;
+
+        if (ice === 'connected' || ice === 'completed' || conn === 'connected') {
+          if (disconnectTimerRef.current) {
+            clearTimeout(disconnectTimerRef.current);
+            disconnectTimerRef.current = null;
+          }
+          setCallStage('connected');
+          setIceStatusText('Âm thanh HD (STUN/TURN)');
+          void ensureRemoteAudioPlaying();
+          startAudioMeters(localStream, remoteStream);
+        } else if (ice === 'checking' || conn === 'connecting') {
+          setCallStage('connecting');
+          setIceStatusText('Đang xuyên NAT kết nối loa & mic...');
+        } else if (ice === 'disconnected' || conn === 'disconnected') {
+          setIceStatusText('Tín hiệu 3G/4G yếu, đang tự nối lại...');
+          if (!disconnectTimerRef.current) {
+            disconnectTimerRef.current = setTimeout(() => {
+              if (
+                pcRef.current &&
+                (pcRef.current.iceConnectionState === 'disconnected' ||
+                  pcRef.current.connectionState === 'disconnected')
+              ) {
+                pushToast({
+                  type: 'warning',
+                  title: 'Đường truyền thoại Web bị gián đoạn',
+                  description:
+                    'Mạng di động yếu — bạn có thể bấm nút SIM để gọi trực tiếp.',
+                });
+                void endActiveCall('ended');
+              }
+            }, 8500);
+          }
+        } else if (ice === 'failed' || conn === 'failed') {
+          setIceStatusText('Không thể nối âm thanh qua mạng hiện tại');
+          pushToast({
+            type: 'warning',
+            title: 'Mạng chặn luồng âm thanh WebRTC',
+            description:
+              'Tường lửa mạng hiện tại chặn kết nối thoại Web — hãy bấm nút Gọi SIM ngay bên cạnh.',
+          });
+          void endActiveCall('ended');
+        }
+      };
+
+      pc.oniceconnectionstatechange = handleConnectionHealth;
+      pc.onconnectionstatechange = handleConnectionHealth;
+    },
+    [endActiveCall, ensureRemoteAudioPlaying, pushToast, startAudioMeters]
+  );
+
   const startWebRtcCall = useCallback(
     async (target: CallTargetInfo) => {
       setCallError(null);
@@ -220,6 +478,9 @@ export function VoiceCallProvider({
         return;
       }
 
+      // Mở khóa âm thanh ngay trong sự kiện bấm nút (quan trọng cho Safari iOS & Chrome Android)
+      playSoftTone(620, 90);
+
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
@@ -228,6 +489,7 @@ export function VoiceCallProvider({
             noiseSuppression: true,
             autoGainControl: true,
           },
+          video: false,
         });
       } catch (err) {
         const msg =
@@ -247,35 +509,18 @@ export function VoiceCallProvider({
         const pc = new RTCPeerConnection(RTC_ICE_CONFIG);
         pcRef.current = pc;
         localStreamRef.current = stream;
+        remoteCandidateQueueRef.current = [];
+        remoteDescAppliedRef.current = false;
 
-        stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+        stream.getTracks().forEach((track) => {
+          track.enabled = true;
+          pc.addTrack(track, stream);
+        });
 
-        pc.ontrack = (event) => {
-          const [remoteStream] = event.streams;
-          if (remoteAudioRef.current && remoteStream) {
-            remoteAudioRef.current.srcObject = remoteStream;
-            void remoteAudioRef.current.play().catch(() => undefined);
-          }
-        };
+        attachPeerHandlers(pc, stream);
+        startAudioMeters(stream, null);
 
-        pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'connected') {
-            setCallStage('connected');
-          } else if (
-            pc.connectionState === 'failed' ||
-            pc.connectionState === 'disconnected'
-          ) {
-            pushToast({
-              type: 'warning',
-              title: 'Kết nối thoại Web bị gián đoạn',
-              description:
-                'Bạn có thể gọi lại bằng SIM điện thoại để ổn định hơn ngoài đường.',
-            });
-            void endActiveCall('ended');
-          }
-        };
-
-        const pendingCandidates: RTCIceCandidateInit[] = [];
+        const pendingLocalCandidates: RTCIceCandidateInit[] = [];
         pc.onicecandidate = (ev) => {
           if (!ev.candidate) return;
           const json = ev.candidate.toJSON();
@@ -286,11 +531,14 @@ export function VoiceCallProvider({
               json
             );
           } else {
-            pendingCandidates.push(json);
+            pendingLocalCandidates.push(json);
           }
         };
 
-        const offer = await pc.createOffer();
+        const offer = await pc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: false,
+        });
         await pc.setLocalDescription(offer);
 
         const created = await callService.createCall({
@@ -313,24 +561,29 @@ export function VoiceCallProvider({
         activeCallIdRef.current = created.id;
         setActiveCall(created);
         setCallStage('ringing');
+        setIceStatusText('Đang chờ đầu dây bên kia nghe máy...');
         setSheetTarget(null);
 
-        for (const c of pendingCandidates) {
+        for (const c of pendingLocalCandidates) {
           void callService.pushIceCandidate(created.id, 'caller', c);
         }
 
         // Lắng nghe đầu dây bên kia nghe máy hoặc từ chối
-        let answerApplied = false;
         unsubCallRef.current = callService.subscribeCall(created.id, (rec) => {
           if (!rec) return;
           setActiveCall(rec);
-          if (rec.status === 'connected' && rec.answer && !answerApplied) {
-            answerApplied = true;
+          if (
+            rec.status === 'connected' &&
+            rec.answer &&
+            !remoteDescAppliedRef.current
+          ) {
+            remoteDescAppliedRef.current = true;
             setCallStage('connecting');
+            setIceStatusText('Đang thiết lập đường truyền âm thanh...');
             void pc
               .setRemoteDescription(new RTCSessionDescription(rec.answer))
-              .then(() => {
-                setCallStage('connected');
+              .then(async () => {
+                await flushQueuedRemoteCandidates(pc);
               })
               .catch(() => {
                 void endActiveCall('ended');
@@ -347,17 +600,24 @@ export function VoiceCallProvider({
           }
         });
 
+        // Hứng ICE candidate của Callee: xếp hàng đợi nếu remoteDescription chưa set xong!
         unsubCandRef.current = callService.subscribeIceCandidates(
           created.id,
           'callee',
           (cand) => {
-            void pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            if (remoteDescAppliedRef.current && pc.remoteDescription) {
+              void pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            } else {
+              remoteCandidateQueueRef.current.push(cand);
+            }
           }
         );
 
-        // Tự động hủy sau 40s nếu không có người nghe máy
         ringTimerRef.current = setTimeout(() => {
-          if (activeCallIdRef.current === created.id) {
+          if (
+            activeCallIdRef.current === created.id &&
+            !remoteDescAppliedRef.current
+          ) {
             pushToast({
               type: 'info',
               title: 'Không có người bắt máy trên Web',
@@ -374,7 +634,15 @@ export function VoiceCallProvider({
         );
       }
     },
-    [session, cleanupPeer, endActiveCall, pushToast]
+    [
+      session,
+      attachPeerHandlers,
+      cleanupPeer,
+      endActiveCall,
+      flushQueuedRemoteCandidates,
+      pushToast,
+      startAudioMeters,
+    ]
   );
 
   const acceptIncomingCall = useCallback(async () => {
@@ -391,6 +659,9 @@ export function VoiceCallProvider({
       return;
     }
 
+    // Mở khóa âm thanh trong user gesture bấm "Nghe máy ngay"
+    playSoftTone(740, 100);
+
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -399,6 +670,7 @@ export function VoiceCallProvider({
           noiseSuppression: true,
           autoGainControl: true,
         },
+        video: false,
       });
     } catch {
       pushToast({
@@ -414,19 +686,20 @@ export function VoiceCallProvider({
       const pc = new RTCPeerConnection(RTC_ICE_CONFIG);
       pcRef.current = pc;
       localStreamRef.current = stream;
+      remoteCandidateQueueRef.current = [];
+      remoteDescAppliedRef.current = false;
       activeCallIdRef.current = call.id;
       setActiveCall(call);
       setCallStage('connecting');
+      setIceStatusText('Đang nối đường truyền âm thanh...');
 
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      stream.getTracks().forEach((t) => {
+        t.enabled = true;
+        pc.addTrack(t, stream);
+      });
 
-      pc.ontrack = (event) => {
-        const [remoteStream] = event.streams;
-        if (remoteAudioRef.current && remoteStream) {
-          remoteAudioRef.current.srcObject = remoteStream;
-          void remoteAudioRef.current.play().catch(() => undefined);
-        }
-      };
+      attachPeerHandlers(pc, stream);
+      startAudioMeters(stream, null);
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
@@ -438,23 +711,14 @@ export function VoiceCallProvider({
         }
       };
 
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connected') {
-          setCallStage('connected');
-        } else if (
-          pc.connectionState === 'failed' ||
-          pc.connectionState === 'disconnected'
-        ) {
-          void endActiveCall('ended');
-        }
-      };
-
       await pc.setRemoteDescription(new RTCSessionDescription(call.offer));
+      remoteDescAppliedRef.current = true;
+
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       await callService.answerCall(call.id, answer);
-      setCallStage('connected');
 
+      // Lắng nghe ICE candidates từ Caller (đã có remoteDescription sẵn)
       unsubCandRef.current = callService.subscribeIceCandidates(
         call.id,
         'caller',
@@ -462,6 +726,8 @@ export function VoiceCallProvider({
           void pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
         }
       );
+
+      await flushQueuedRemoteCandidates(pc);
 
       unsubCallRef.current = callService.subscribeCall(call.id, (rec) => {
         if (!rec) return;
@@ -473,7 +739,14 @@ export function VoiceCallProvider({
       cleanupPeer();
       await callService.updateStatus(call.id, 'ended');
     }
-  }, [incomingCall, cleanupPeer, endActiveCall, pushToast]);
+  }, [
+    incomingCall,
+    attachPeerHandlers,
+    cleanupPeer,
+    flushQueuedRemoteCandidates,
+    pushToast,
+    startAudioMeters,
+  ]);
 
   const rejectIncomingCall = useCallback(async () => {
     const call = incomingCall;
@@ -492,6 +765,21 @@ export function VoiceCallProvider({
     });
     setMicMuted(nextMuted);
   }, [micMuted]);
+
+  const toggleSpeaker = useCallback(() => {
+    const audioEl = remoteAudioRef.current;
+    if (!audioEl) return;
+    const nextMuted = !speakerMuted;
+    audioEl.muted = nextMuted;
+    if (!nextMuted) {
+      audioEl.volume = 1;
+      void audioEl
+        .play()
+        .then(() => setAudioPlayBlocked(false))
+        .catch(() => setAudioPlayBlocked(true));
+    }
+    setSpeakerMuted(nextMuted);
+  }, [speakerMuted]);
 
   const handleCopyPhone = async (phone: string) => {
     try {
@@ -535,8 +823,13 @@ export function VoiceCallProvider({
     >
       {children}
 
-      {/* Phát âm thanh WebRTC từ đầu dây bên kia */}
-      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+      {/* Không dùng display:none (hidden) để tránh Safari/Chrome di động chặn phát âm thanh */}
+      <audio
+        ref={remoteAudioRef}
+        autoPlay
+        playsInline
+        className="pointer-events-none fixed h-px w-px opacity-0"
+      />
 
       {/* Thanh thông báo CUỘC GỌI ĐẾN nổi toàn hệ thống */}
       {incomingCall && !activeCall && (
@@ -598,12 +891,12 @@ export function VoiceCallProvider({
               <div className="min-w-0">
                 <p className="truncate text-sm font-extrabold">{peerName}</p>
                 <p className="flex items-center gap-1.5 text-[11px] text-emerald-300">
-                  <Wifi className="h-3 w-3" />
-                  <span>
+                  <Wifi className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
                     {callStage === 'ringing'
                       ? 'Đang đổ chuông trên máy đối phương...'
                       : callStage === 'connecting'
-                        ? 'Đang kết nối âm thanh...'
+                        ? iceStatusText || 'Đang nối đường truyền âm thanh...'
                         : `Đang đàm thoại • ${formatCallDuration(elapsedSec)}`}
                   </span>
                 </p>
@@ -611,12 +904,58 @@ export function VoiceCallProvider({
             </div>
           </div>
 
-          <div className="mt-3 flex items-center gap-2">
+          {/* Nút bật loa khẩn cấp nếu trình duyệt di động chặn tự động phát âm thanh */}
+          {audioPlayBlocked && (
+            <button
+              type="button"
+              onClick={() => void ensureRemoteAudioPlaying()}
+              className="mt-2.5 flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs font-extrabold text-slate-950 animate-pulse hover:bg-amber-400"
+            >
+              <Volume2 className="h-4 w-4" />
+              <span>Chạm để bật tiếng loa đối phương</span>
+            </button>
+          )}
+
+          {/* Thanh đo mức sóng Mic & Âm thanh nhận thực tế */}
+          <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl bg-slate-900/90 px-2.5 py-2 text-[10px]">
+            <div>
+              <div className="mb-1 flex justify-between text-slate-400">
+                <span>Mic của bạn</span>
+                <span className="font-mono text-emerald-400">
+                  {micMuted ? 'TẮT' : `${localAudioLevel}%`}
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className="h-full rounded-full bg-emerald-400 transition-all duration-150"
+                  style={{ width: `${micMuted ? 0 : Math.max(4, localAudioLevel)}%` }}
+                />
+              </div>
+            </div>
+            <div>
+              <div className="mb-1 flex justify-between text-slate-400">
+                <span>Tiếng đối phương</span>
+                <span className="font-mono text-amber-400">
+                  {speakerMuted ? 'TẮT' : `${remoteAudioLevel}%`}
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className="h-full rounded-full bg-amber-400 transition-all duration-150"
+                  style={{
+                    width: `${speakerMuted ? 0 : Math.max(4, remoteAudioLevel)}%`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 flex items-center gap-1.5">
             <button
               type="button"
               onClick={toggleMute}
               className={cn(
-                'flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition',
+                'flex min-h-10 flex-1 items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-xs font-bold transition',
                 micMuted
                   ? 'bg-amber-500 text-slate-950'
                   : 'bg-slate-800 text-white hover:bg-slate-700'
@@ -624,14 +963,32 @@ export function VoiceCallProvider({
             >
               {micMuted ? (
                 <>
-                  <MicOff className="h-4 w-4" />
-                  <span>Đã tắt Mic</span>
+                  <MicOff className="h-3.5 w-3.5" />
+                  <span>Bật Mic</span>
                 </>
               ) : (
                 <>
-                  <Mic className="h-4 w-4" />
+                  <Mic className="h-3.5 w-3.5" />
                   <span>Tắt Mic</span>
                 </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleSpeaker}
+              title="Bật hoặc tắt tiếng loa ngoài"
+              className={cn(
+                'flex min-h-10 items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-xs font-bold transition',
+                speakerMuted
+                  ? 'bg-rose-500/25 text-rose-200'
+                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+              )}
+            >
+              {speakerMuted ? (
+                <VolumeX className="h-4 w-4" />
+              ) : (
+                <Volume2 className="h-4 w-4 text-emerald-400" />
               )}
             </button>
 
@@ -639,7 +996,7 @@ export function VoiceCallProvider({
               <a
                 href={toTelHref(peerPhone)}
                 title="Chuyển sang gọi SIM điện thoại"
-                className="flex min-h-10 items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                className="flex min-h-10 items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
               >
                 <Phone className="h-3.5 w-3.5 text-emerald-400" />
                 <span>SIM</span>
@@ -649,10 +1006,10 @@ export function VoiceCallProvider({
             <button
               type="button"
               onClick={() => void endActiveCall('ended')}
-              className="flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-rose-700"
+              className="flex min-h-10 items-center justify-center gap-1 rounded-xl bg-rose-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-rose-700"
             >
               <PhoneOff className="h-4 w-4" />
-              <span>Kết thúc</span>
+              <span>Tắt</span>
             </button>
           </div>
         </div>
@@ -702,7 +1059,7 @@ export function VoiceCallProvider({
               </span>
             </a>
 
-            {/* Kênh 2: Gọi thoại trực tuyến WebRTC qua Firebase RTDB */}
+            {/* Kênh 2: Gọi thoại trực tuyến WebRTC qua Firebase RTDB + TURN Relay */}
             {sheetTarget.calleeRole && isFirebaseConfigured && (
               <button
                 type="button"
@@ -710,7 +1067,7 @@ export function VoiceCallProvider({
                 className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-extrabold text-white transition hover:bg-slate-800"
               >
                 <Headphones className="h-4 w-4 text-amber-400" />
-                <span>Gọi thoại trực tuyến trên Web (Miễn phí Wi-Fi/4G)</span>
+                <span>Gọi thoại trực tuyến trên Web (STUN/TURN HD)</span>
               </button>
             )}
 

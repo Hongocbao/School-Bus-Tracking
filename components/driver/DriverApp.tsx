@@ -12,6 +12,7 @@ import {
   Clock,
   Compass,
   Copy,
+  Download,
   ExternalLink,
   Filter,
   Gauge,
@@ -80,6 +81,7 @@ import {
   postTelemetryToServer,
   reverseGeocodePoint,
   SimulationSpeed,
+  snapTrailToRoads,
   toLiveBusCode,
   trackingStore,
 } from '@/services';
@@ -202,6 +204,9 @@ export function DriverApp() {
   const [filterStats, setFilterStats] =
     useState<GpsFilterStats>(INITIAL_FILTER_STATS);
   const [trailPoints, setTrailPoints] = useState<GpsTrailPoint[]>([]);
+  const [snappedTrailPoints, setSnappedTrailPoints] = useState<GpsTrailPoint[]>(
+    []
+  );
   const [wakeLockEnabled, setWakeLockEnabled] = useState(false);
   const [wakeLockSupported, setWakeLockSupported] = useState(true);
   const [copiedTrackLink, setCopiedTrackLink] = useState(false);
@@ -318,6 +323,27 @@ export function DriverApp() {
     );
     return () => unsubTrail();
   }, [bus, busCode, activeTripId]);
+
+  // Khớp vệt GPS trên bản đồ Tài xế vào đường phố thật OSRM (chỉ chạy khi có >= 2 điểm & đang mở tab Bản đồ)
+  useEffect(() => {
+    if (trailPoints.length < 2) {
+      setSnappedTrailPoints(trailPoints);
+      return;
+    }
+    if (activeTab !== 'map') return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void snapTrailToRoads(trailPoints).then((res) => {
+        if (!cancelled && res.points.length >= 2) {
+          setSnappedTrailPoints(res.points);
+        }
+      });
+    }, 1000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [trailPoints, activeTab]);
 
   // Wake Lock Helpers (Giữ sáng màn hình trên điện thoại ngoài đường)
   const acquireWakeLock = useCallback(async () => {
@@ -1397,11 +1423,31 @@ export function DriverApp() {
                 <span>Màn hình tối tiết kiệm pin (Giữ GPS không bị OS ngắt)</span>
               </button>
 
-              <p className="rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
-                <strong className="text-amber-300">Lưu ý chạy ngoài đường:</strong>{' '}
-                Trình duyệt điện thoại sẽ tạm ngủ GPS nếu bạn bấm nút khóa tắt hẳn màn hình lâu. Hãy dùng{' '}
-                <strong>Giữ sáng</strong> hoặc <strong>Màn hình tối tiết kiệm pin</strong> để ghi liên tục 100%; nếu lỡ khóa máy hoặc mất 4G ({offlineQueuedCount} gói chờ), khi mở lại app sẽ tự nối vị trí &amp; đồng bộ bù ngay.
-              </p>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-[11px] leading-relaxed text-slate-300">
+                <p>
+                  <strong className="text-amber-300">Lưu ý chạy ngoài đường:</strong>{' '}
+                  Trình duyệt web sẽ tạm ngủ GPS nếu khóa tắt hẳn màn hình lâu. Hãy dùng{' '}
+                  <strong>Giữ sáng</strong>, <strong>Màn hình tối tiết kiệm pin</strong>, hoặc cài{' '}
+                  <strong className="text-emerald-300">App Android gốc (.apk)</strong> để khóa màn hình vẫn ghi GPS liên tục 100% ({offlineQueuedCount} gói chờ đồng bộ).
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <a
+                    href="/downloads/school-bus-driver.apk"
+                    download="school-bus-driver.apk"
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 transition hover:bg-emerald-400"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Tải App Android (.apk) chạy GPS khi tắt màn hình</span>
+                  </a>
+                  <Link
+                    href="/install#android-apk"
+                    className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+                  >
+                    <span>Hướng dẫn cài</span>
+                    <ExternalLink className="h-3 w-3 text-emerald-400" />
+                  </Link>
+                </div>
+              </div>
 
               {/* Thanh chọn tốc độ & kịch bản kiểm thử thiết bị khi đang giả lập */}
               {isThisBusSimulating && (
@@ -2108,7 +2154,9 @@ export function DriverApp() {
             offlineBusIds={busSimModes[bus.id] === 'disconnected' ? [bus.id] : []}
             deviationLines={driverDeviationLines}
             incidents={busIncidents}
-            trailPoints={trailPoints}
+            trailPoints={
+              snappedTrailPoints.length >= 2 ? snappedTrailPoints : trailPoints
+            }
             accuracyCircle={
               lastLivePayload
                 ? {
