@@ -71,7 +71,11 @@ class TrackingStore {
     };
   }
 
-  private emit(broadcast = true, syncFirebaseNow = true) {
+  private emit(
+    broadcast = true,
+    syncFirebaseNow = true,
+    pushToFirebase = true
+  ) {
     this.snapshot = {
       ...this.snapshot,
       lastUpdatedAt: new Date().toISOString(),
@@ -87,7 +91,12 @@ class TrackingStore {
         // Bỏ qua nếu trình duyệt đóng channel
       }
     }
-    if (broadcast && isFirebaseConfigured && !isSupabaseConfigured) {
+    if (
+      broadcast &&
+      pushToFirebase &&
+      isFirebaseConfigured &&
+      !isSupabaseConfigured
+    ) {
       this.pushSnapshotToFirebase(syncFirebaseNow);
     }
     this.listeners.forEach((fn) => fn(this.snapshot));
@@ -1085,7 +1094,9 @@ class TrackingStore {
         return updatedBus;
       }),
     };
-    this.emit(true, false);
+    // Không ghi đè toàn bộ appState/snapshot khi chỉ cập nhật GPS live (tránh ghi đè tuyến/trạm mới tạo từ thiết bị khác;
+    // tọa độ GPS realtime giữa các thiết bị đã đồng bộ qua nhánh riêng buses/{busCode}/live)
+    this.emit(true, false, false);
 
     // Giảm tần suất ghi DB Supabase (tối đa 1 lần mỗi 3 giây/xe) để tối ưu băng thông
     if (this.mode === 'supabase' && updatedBus) {
