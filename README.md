@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🚌 Sao Mai Bus — Hệ Thống Giám Sát Xe Buýt Đưa Đón Học Sinh
+# 🚌 School Bus Tracking — Hệ Thống Giám Sát Xe Buýt Đưa Đón Học Sinh
 
 **Nền tảng Web App Responsive (hỗ trợ PWA) theo dõi vị trí xe buýt trường học theo thời gian thực dành cho Nhà trường, Tài xế và Phụ huynh.**
 
@@ -25,7 +25,7 @@
 
 ## 📌 Giới thiệu đề tài
 
-**Sao Mai Bus (School Bus Tracking)** là ứng dụng web hiện đại giải quyết bài toán **minh bạch lộ trình và đảm bảo an toàn đưa đón học sinh hằng ngày**. Hệ thống số hóa toàn bộ quy trình vận hành xe đưa đón của nhà trường trên một nền tảng duy nhất với giao diện chuẩn **SaaS Dashboard 100% tiếng Việt**:
+**School Bus Tracking** là ứng dụng web hiện đại giải quyết bài toán **minh bạch lộ trình và đảm bảo an toàn đưa đón học sinh hằng ngày**. Hệ thống số hóa toàn bộ quy trình vận hành xe đưa đón của nhà trường trên một nền tảng duy nhất với giao diện chuẩn **SaaS Dashboard 100% tiếng Việt**:
 
 - **Không phụ thuộc API bản đồ trả phí:** Sử dụng **Leaflet + OpenStreetMap** miễn phí hoàn toàn, hiển thị mượt lộ trình, trạm dừng và vị trí xe buýt trực tiếp.
 - **Đồng bộ thời gian thực hai chế độ (Hybrid Realtime):**
@@ -200,7 +200,7 @@ school-bus-tracking/
 
 ## 🗄️ Dữ liệu mẫu tích hợp sẵn
 
-Hệ thống được nạp sẵn kịch bản thực tế của **Trường Liên cấp Quốc tế Sao Mai (Quận 1, TP. Hồ Chí Minh)**:
+Hệ thống được nạp sẵn dữ liệu mẫu thử nghiệm (Admin có thể tự tạo/xóa và chấm tuyến đường, trạm đón, điểm đích bất kỳ trên bản đồ):
 
 | Mã tuyến | Tên tuyến đường | Xe phụ trách | Tài xế | Số trạm | Học sinh |
 | :---: | :--- | :---: | :--- | :---: | :---: |
@@ -248,7 +248,7 @@ Hệ thống hỗ trợ sẵn **Firebase Realtime Database** theo đúng cấu t
 
 ### Bước 1: Tạo Web App & bật Realtime Database trên Firebase Console
 1. Mở dự án Firebase của bạn (ví dụ `school-bus-tracking-ac347`).
-2. Tại **Project Overview**, bấm **+ Add app** → chọn biểu tượng **Web (`</>`)** → đặt tên `Sao Mai Bus Web` → sao chép thông số trong `firebaseConfig`.
+2. Tại **Project Overview**, bấm **+ Add app** → chọn biểu tượng **Web (`</>`)** → đặt tên `School Bus Web` → sao chép thông số trong `firebaseConfig`.
 3. Vào menu trái **Build → Realtime Database → Create Database** → chọn khu vực **Singapore (`asia-southeast1`)** → bắt đầu ở chế độ **Test mode** (hoặc dán file [`firebase/database.rules.json`](./firebase/database.rules.json) vào tab **Rules**).
 
 ### Bước 2: Dán cấu hình vào `.env.local`
@@ -301,7 +301,7 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=<your-anon-public-key>
    - Tab 2: `http://localhost:3000/driver` (Tài xế — có thể thu nhỏ chiều rộng cửa sổ như điện thoại)
    - Tab 3: `http://localhost:3000/parent` (Phụ huynh — mặc định theo dõi bé *Trần Minh Anh*, trạm *Ngã tư Hàng Xanh*)
 2. **Bật mô phỏng GPS:** Nhấn nút **Mô phỏng xe chạy (Simulate GPS)** ở góc phải trên cùng (chọn tốc độ `2x` hoặc `5x`). Quan sát xe di chuyển đồng bộ trên bản đồ cả 3 tab và **ETA đếm ngược** trên trang Phụ huynh.
-3. **Điểm danh thời gian thực:** Sang tab **Tài xế → Điểm danh**, nhấn **Lên xe** cho bé *Trần Minh Anh*. Quay lại tab **Phụ huynh** thấy trạng thái đổi tức thời sang *"Đã lên xe buýt"* và ETA tự chuyển sang tính thời gian đến **Trường Sao Mai**.
+3. **Điểm danh thời gian thực:** Sang tab **Tài xế → Điểm danh**, nhấn **Lên xe** cho bé *Trần Minh Anh*. Quay lại tab **Phụ huynh** thấy trạng thái đổi tức thời sang *"Đã lên xe buýt"* và ETA tự chuyển sang tính thời gian đến điểm đích cuối tuyến.
 4. **Cảnh báo sự cố tức thời:** Sang tab **Tài xế → Sự cố**, chọn loại *Kẹt xe* hoặc *Hỏng xe* và gửi cảnh báo. Quan sát banner cảnh báo lập tức xuất hiện trên cả trang **Admin** (có thể bấm *"Đánh dấu đã xử lý"*) và trang **Phụ huynh**.
 5. **Thử nghiệm CRUD & Chọn tọa độ bản đồ:** Tại **Admin → Tuyến & Trạm dừng → Thêm trạm dừng**, nhấp trực tiếp lên bản đồ OpenStreetMap để tự điền tọa độ Lat/Lng và thử validate form.
 

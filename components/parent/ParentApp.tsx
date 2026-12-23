@@ -533,7 +533,7 @@ export function ParentApp() {
               {student.attendanceStatus === 'waiting' &&
                 `Vui lòng cho bé có mặt tại trạm "${pickupStop?.name ?? '--'}" trước giờ dự kiến ${pickupStop?.scheduledTime ?? '--'}.`}
               {student.attendanceStatus === 'boarded' &&
-                `Bé đã được tài xế điểm danh lên xe lúc ${formatTime(student.boardedAt)} và đang trên đường đến ${SCHOOL_INFO.shortName}.`}
+                `Bé đã được tài xế điểm danh lên xe lúc ${formatTime(student.boardedAt)} và đang trên đường đến ${schoolStop?.name ?? 'điểm đích cuối tuyến'}.`}
               {student.attendanceStatus === 'dropped_off' &&
                 `Bé đã xuống xe an toàn tại trường lúc ${formatTime(student.droppedOffAt)}. Chúc bé một ngày học vui!`}
               {student.attendanceStatus === 'absent' &&
@@ -592,7 +592,7 @@ export function ParentApp() {
               </div>
               <h3 className="mt-2.5 text-lg font-bold text-white">
                 {trackingSchoolDestination
-                  ? SCHOOL_INFO.name
+                  ? schoolStop?.name ?? 'Điểm đích cuối tuyến'
                   : pickupStop?.name ?? 'Trạm đón'}
               </h3>
               <p className="text-xs text-slate-400">

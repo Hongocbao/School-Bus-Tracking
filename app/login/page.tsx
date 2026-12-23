@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import { LoginPortal } from '@/components/auth/LoginPortal';
 
 export const metadata: Metadata = {
-  title: 'Đăng nhập — Sao Mai Bus',
+  title: 'Đăng nhập — School Bus Tracking',
   description:
     'Cổng đăng nhập phân quyền Tài xế, Phụ huynh và Quản trị viên hệ thống giám sát xe buýt đưa đón học sinh.',
 };

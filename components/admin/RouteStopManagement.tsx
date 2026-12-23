@@ -777,20 +777,6 @@ export function RouteStopManagement() {
     setDraftPin(null);
   };
 
-  const addDefaultSchoolDestination = () => {
-    const destItem: DraftRouteStop = {
-      tempId: `draft-school-${Date.now()}`,
-      name: SCHOOL_INFO.name,
-      address: SCHOOL_INFO.address,
-      lat: SCHOOL_INFO.lat,
-      lng: SCHOOL_INFO.lng,
-      scheduledTime: routeForm.endTime || '07:20',
-      isOrigin: false,
-      isSchool: true,
-    };
-    setDraftStops((prev) => [...prev.filter((s) => !s.isSchool), destItem]);
-  };
-
   const applyRegisteredDriverToForm = (
     driverId: string,
     target: 'create' | 'assign'
@@ -807,7 +793,7 @@ export function RouteStopManagement() {
         );
         setNewBusCapacity(acc.driverProfile?.licenseClass === 'E' ? 29 : 16);
         setNewBusName(
-          `Xe Sao Mai ${String(snapshot.buses.length + 1).padStart(2, '0')}`
+          `Xe Buýt ${String(snapshot.buses.length + 1).padStart(2, '0')}`
         );
       }
     } else {
@@ -844,7 +830,7 @@ export function RouteStopManagement() {
     setSelectedRegDriverId('');
     setNewBusPlate('');
     setNewBusName(
-      `Xe Sao Mai ${String(snapshot.buses.length + 1).padStart(2, '0')}`
+      `Xe Buýt ${String(snapshot.buses.length + 1).padStart(2, '0')}`
     );
     setNewBusDriverName('');
     setNewBusDriverPhone('');
@@ -963,7 +949,7 @@ export function RouteStopManagement() {
           plateNumber: newBusPlate.trim().toUpperCase(),
           name:
             newBusName.trim() ||
-            `Xe Sao Mai ${String(snapshot.buses.length + 1).padStart(2, '0')}`,
+            `Xe Buýt ${String(snapshot.buses.length + 1).padStart(2, '0')}`,
           capacity: Number(newBusCapacity) || 16,
           driverName: newBusDriverName.trim(),
           driverPhone: newBusDriverPhone.trim(),
@@ -1046,7 +1032,7 @@ export function RouteStopManagement() {
         }
         const createdBus = await createBus({
           plateNumber: assignPlate.trim().toUpperCase(),
-          name: `Xe Sao Mai ${String(snapshot.buses.length + 1).padStart(2, '0')}`,
+          name: `Xe Buýt ${String(snapshot.buses.length + 1).padStart(2, '0')}`,
           capacity: Number(assignCapacity) || 16,
           driverName: assignDriverName.trim(),
           driverPhone: assignDriverPhone.trim(),
@@ -1928,19 +1914,11 @@ export function RouteStopManagement() {
                     </span>
                   </p>
                   <p className="mt-0.5 text-[11px] text-slate-600">
-                    Mỗi lần nhấp lên bản đồ, chọn lưu điểm đó làm{' '}
-                    <strong>Trạm đón</strong> hoặc{' '}
-                    <strong>Điểm đích đến cuối tuyến</strong>.
+                    Mỗi lần nhấp lên bản đồ hoặc tìm địa chỉ, chọn lưu điểm đó làm{' '}
+                    <strong>Điểm xuất bến</strong>, <strong>Trạm đón</strong> hoặc{' '}
+                    <strong>Điểm đích đến cuối tuyến</strong> tùy theo lộ trình của bạn.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={addDefaultSchoolDestination}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100"
-                >
-                  <School className="h-3.5 w-3.5 text-amber-600" />
-                  <span>Gắn đích: Trường Sao Mai</span>
-                </button>
               </div>
 
               {/* Ô tìm đường nhanh + GPS (không lồng form) */}
@@ -2267,9 +2245,9 @@ export function RouteStopManagement() {
                 </div>
               ) : (
                 <p className="text-[11px] italic text-slate-500">
-                  Chưa chấm trạm nào. Nếu để trống, hệ thống sẽ tạo sẵn điểm đích
-                  mặc định là {SCHOOL_INFO.name} (bạn vẫn có thể chấm thêm trạm
-                  sau).
+                  Chưa chấm trạm nào. Bạn có thể tìm địa chỉ hoặc nhấp trực tiếp
+                  lên bản đồ để chọn Điểm xuất bến, Trạm đón và Điểm đích đến
+                  riêng (hoặc tạo tuyến trước rồi chấm trạm sau).
                 </p>
               )}
             </div>
@@ -2817,7 +2795,7 @@ export function RouteStopManagement() {
                 }}
                 placeholder={
                   stopForm.isSchool
-                    ? 'VD: Trường Đại học HUTECH / Trường Sao Mai'
+                    ? 'VD: Trường Đại học HUTECH / Điểm đích cuối tuyến'
                     : 'VD: Ngã tư Thủ Đức'
                 }
                 className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-amber-500"

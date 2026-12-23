@@ -295,7 +295,7 @@ export function VoiceCallProvider({
 
         const created = await callService.createCall({
           callerRole: session?.role ?? 'guest',
-          callerName: session?.displayName ?? 'Người dùng Sao Mai Bus',
+          callerName: session?.displayName ?? 'Người dùng School Bus',
           callerPhone: session?.parentPhone ?? SCHOOL_INFO.hotline,
           calleeRole: target.calleeRole,
           calleeName: target.name,

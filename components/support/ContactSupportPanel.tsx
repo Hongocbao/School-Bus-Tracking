@@ -252,7 +252,7 @@ export function ContactSupportPanel({
               smsBody:
                 mode === 'parent' && student
                   ? `Phụ huynh bé ${student.fullName} (${student.grade}) cần liên hệ Văn phòng điều hành.`
-                  : 'Xin chào Văn phòng điều hành Sao Mai Bus, tôi cần hỗ trợ tư vấn tuyến xe.',
+                  : 'Xin chào Văn phòng điều hành xe buýt, tôi cần hỗ trợ tư vấn tuyến xe.',
             }}
             label="Hotline Điều hành"
             variant="dark"

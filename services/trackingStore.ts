@@ -480,38 +480,14 @@ class TrackingStore {
               isOrigin: Boolean(st.isOrigin),
               isSchool: Boolean(st.isSchool),
             }))
-        : [
-            {
-              id: generateId('stop'),
-              routeId,
-              name: SCHOOL_INFO.name,
-              address: SCHOOL_INFO.address,
-              lat: SCHOOL_INFO.lat,
-              lng: SCHOOL_INFO.lng,
-              orderIndex: 1,
-              scheduledTime: input.endTime,
-              isOrigin: false,
-              isSchool: true,
-            },
-          ];
+        : [];
 
     const waypoints: GeoPoint[] =
       options?.waypoints && options.waypoints.length >= 2
         ? options.waypoints
         : createdStops.length >= 2
           ? createdStops.map((s) => ({ lat: s.lat, lng: s.lng }))
-          : createdStops.length === 1
-            ? [
-                {
-                  lat: Number((createdStops[0].lat - 0.008).toFixed(6)),
-                  lng: Number((createdStops[0].lng - 0.008).toFixed(6)),
-                },
-                { lat: createdStops[0].lat, lng: createdStops[0].lng },
-              ]
-            : [
-                { lat: SCHOOL_INFO.lat - 0.012, lng: SCHOOL_INFO.lng - 0.012 },
-                { lat: SCHOOL_INFO.lat, lng: SCHOOL_INFO.lng },
-              ];
+          : [];
 
     const newRoute: BusRoute = {
       id: routeId,

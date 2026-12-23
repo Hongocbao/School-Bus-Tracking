@@ -56,7 +56,7 @@ function buildSystemInstruction(ctx?: AiScreenContext | null): string {
     : 'Người dùng đang tạm tắt chia sẻ ngữ cảnh màn hình.';
 
   return [
-    'Bạn là "Trợ lý AI Xe Buýt" tích hợp ngay bên trong ứng dụng Web/PWA Giám sát Xe Buýt Đưa Đón Học Sinh (Sao Mai Bus).',
+    'Bạn là "Trợ lý AI Xe Buýt" tích hợp ngay bên trong ứng dụng Web/PWA Giám sát Xe Buýt Đưa Đón Học Sinh (School Bus Tracking).',
     '',
     '## Quy tắc trả lời bắt buộc:',
     '- Trả lời 100% bằng **tiếng Việt**, thân thiện, ngắn gọn, súc tích, dễ đọc trên cả điện thoại và máy tính.',

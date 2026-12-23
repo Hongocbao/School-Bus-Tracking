@@ -398,7 +398,7 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
       pushToast({
         type: 'success',
         title: 'Cài đặt ứng dụng thành công',
-        description: 'Bạn có thể mở Sao Mai Bus từ màn hình chính.',
+        description: 'Bạn có thể mở School Bus từ màn hình chính.',
       });
     }
     setDeferredPrompt(null);
@@ -716,7 +716,7 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           const plate = acc.driverProfile.proposedPlateNumber.toUpperCase();
           const createdBus = await trackingStore.createBus({
             plateNumber: plate,
-            name: `Xe Sao Mai ${String(snap.buses.length + 1).padStart(2, '0')}`,
+            name: `Xe Buýt ${String(snap.buses.length + 1).padStart(2, '0')}`,
             capacity: acc.driverProfile.licenseClass === 'E' ? 29 : 16,
             driverName: acc.displayName,
             driverPhone: acc.phone,

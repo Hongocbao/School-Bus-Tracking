@@ -384,7 +384,7 @@ export function BusManagement() {
                 setForm({ ...form, name: e.target.value });
                 setErrors((p) => ({ ...p, name: '' }));
               }}
-              placeholder="VD: Xe Buýt Sao Mai 04 (Ford Transit)"
+              placeholder="VD: Xe Buýt 04 (Ford Transit)"
               className={cn(
                 'w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none transition',
                 errors.name

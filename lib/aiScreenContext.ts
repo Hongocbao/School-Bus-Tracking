@@ -175,7 +175,7 @@ export function getContextualQuickPrompts(
       ];
     case 'page-install':
       return [
-        'Hướng dẫn cài ứng dụng Sao Mai Bus về màn hình chính Android / iPhone',
+        'Hướng dẫn cài ứng dụng School Bus về màn hình chính Android / iPhone',
         'Cách cài App trên máy tính Windows / Mac bằng Chrome hoặc Edge?',
         'Sau khi cài PWA có dùng được GPS ngoài đường như App thật không?',
       ];
@@ -242,7 +242,7 @@ function getFallbackSectionByPath(
   if (role === 'guest') {
     return { sectionId: 'auth-login', sectionTitle: 'Cổng Đăng nhập' };
   }
-  return { sectionId: 'general', sectionTitle: 'Sao Mai Bus' };
+  return { sectionId: 'general', sectionTitle: 'School Bus Tracking' };
 }
 
 /**
@@ -355,7 +355,7 @@ export function buildRoleScopedScreenContext(params: {
   } = params;
   const role: AiRole = session?.role ?? 'guest';
   const pageTitle =
-    typeof document !== 'undefined' ? document.title : 'Sao Mai Bus';
+    typeof document !== 'undefined' ? document.title : 'School Bus Tracking';
   const dom = params.domState ?? readLiveDomScreenState(pathname, role);
 
   const modalSuffix = dom.modalTitle ? ` • Hộp thoại: ${dom.modalTitle}` : '';

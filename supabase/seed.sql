@@ -1,5 +1,5 @@
 -- ============================================================================
--- DỮ LIỆU MẪU (SEED DATA) - TRƯỜNG LIÊN CẤP QUỐC TẾ SAO MAI (TP.HCM)
+-- DỮ LIỆU MẪU (SEED DATA) - HỆ THỐNG GIÁM SÁT XE BUÝT ĐƯA ĐÓN HỌC SINH (TP.HCM)
 -- Chạy sau khi đã thực thi supabase/schema.sql
 -- ============================================================================
 
@@ -49,26 +49,26 @@ VALUES
   ('stop-102', 'route-01', 'Ngã tư Hàng Xanh', 'Ngã tư Hàng Xanh, Điện Biên Phủ, Bình Thạnh', 10.8012, 106.7113, 2, '06:42', false),
   ('stop-103', 'route-01', 'Đại học Hồng Bàng', '215 Điện Biên Phủ, P.15, Bình Thạnh', 10.7962, 106.7054, 3, '06:52', false),
   ('stop-104', 'route-01', 'Công viên Lê Văn Tám', 'Võ Thị Sáu, P. Đa Kao, Quận 1', 10.7897, 106.6941, 4, '07:05', false),
-  ('stop-105', 'route-01', 'Trường Liên cấp Sao Mai', '18 Nguyễn Thị Minh Khai, Quận 1', 10.7881, 106.7026, 5, '07:18', true),
+  ('stop-105', 'route-01', 'Điểm đích cuối tuyến (Trường học)', '18 Nguyễn Thị Minh Khai, Quận 1', 10.7881, 106.7026, 5, '07:18', true),
 
   ('stop-201', 'route-02', 'Phú Mỹ Hưng – Crescent Mall', '101 Tôn Dật Tiên, Tân Phú, Quận 7', 10.7294, 106.7192, 1, '06:20', false),
   ('stop-202', 'route-02', 'Lotte Mart Quận 7', '469 Nguyễn Hữu Thọ, Tân Hưng, Quận 7', 10.7408, 106.7016, 2, '06:35', false),
   ('stop-203', 'route-02', 'Đường Khánh Hội (Quận 4)', '150 Khánh Hội, P.6, Quận 4', 10.7595, 106.6997, 3, '06:50', false),
   ('stop-204', 'route-02', 'Vòng xoay Chợ Bến Thành', 'Lê Lợi, P. Bến Thành, Quận 1', 10.7725, 106.6980, 4, '07:05', false),
-  ('stop-205', 'route-02', 'Trường Liên cấp Sao Mai', '18 Nguyễn Thị Minh Khai, Quận 1', 10.7881, 106.7026, 5, '07:20', true),
+  ('stop-205', 'route-02', 'Điểm đích cuối tuyến (Trường học)', '18 Nguyễn Thị Minh Khai, Quận 1', 10.7881, 106.7026, 5, '07:20', true),
 
   ('stop-301', 'route-03', 'Khu dân cư Phan Xích Long', '185 Phan Xích Long, P.2, Phú Nhuận', 10.7996, 106.6890, 1, '06:35', false),
   ('stop-302', 'route-03', 'Ngã tư Phú Nhuận', 'Phan Đăng Lưu – Nguyễn Kiệm, Phú Nhuận', 10.7991, 106.6805, 2, '06:45', false),
   ('stop-303', 'route-03', 'Cầu Công Lý (Quận 3)', 'Nam Kỳ Khởi Nghĩa, P.8, Quận 3', 10.7905, 106.6846, 3, '06:56', false),
   ('stop-304', 'route-03', 'Nhà thờ Tân Định', '289 Hai Bà Trưng, P.8, Quận 3', 10.7890, 106.6908, 4, '07:06', false),
-  ('stop-305', 'route-03', 'Trường Liên cấp Sao Mai', '18 Nguyễn Thị Minh Khai, Quận 1', 10.7881, 106.7026, 5, '07:18', true)
+  ('stop-305', 'route-03', 'Điểm đích cuối tuyến (Trường học)', '18 Nguyễn Thị Minh Khai, Quận 1', 10.7881, 106.7026, 5, '07:18', true)
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.buses (id, plate_number, name, capacity, driver_name, driver_phone, route_id, status, trip_status, current_lat, current_lng, speed_kmh, heading, current_stop_index, route_progress, trip_started_at)
 VALUES
-  ('bus-01', '51B-248.19', 'Xe Buýt Sao Mai 01 (Hyundai Solati)', 16, 'Nguyễn Văn Minh', '0903456781', 'route-01', 'running', 'in_progress', 10.8002, 106.7131, 28, 295, 1, 0.24, NOW() - INTERVAL '18 minutes'),
-  ('bus-02', '51B-392.45', 'Xe Buýt Sao Mai 02 (Hyundai County)', 29, 'Trần Hoàng Nam', '0918234562', 'route-02', 'running', 'in_progress', 10.7478, 106.7008, 34, 356, 2, 0.36, NOW() - INTERVAL '24 minutes'),
-  ('bus-03', '51B-605.88', 'Xe Buýt Sao Mai 03 (Thaco Meadow)', 24, 'Lê Quốc Bảo', '0987654323', 'route-03', 'idle', 'not_started', 10.7996, 106.6890, 0, 270, 0, 0, NULL)
+  ('bus-01', '51B-248.19', 'Xe Buýt 01 (Hyundai Solati)', 16, 'Nguyễn Văn Minh', '0903456781', 'route-01', 'running', 'in_progress', 10.8002, 106.7131, 28, 295, 1, 0.24, NOW() - INTERVAL '18 minutes'),
+  ('bus-02', '51B-392.45', 'Xe Buýt 02 (Hyundai County)', 29, 'Trần Hoàng Nam', '0918234562', 'route-02', 'running', 'in_progress', 10.7478, 106.7008, 34, 356, 2, 0.36, NOW() - INTERVAL '24 minutes'),
+  ('bus-03', '51B-605.88', 'Xe Buýt 03 (Thaco Meadow)', 24, 'Lê Quốc Bảo', '0987654323', 'route-03', 'idle', 'not_started', 10.7996, 106.6890, 0, 270, 0, 0, NULL)
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.students (id, student_code, full_name, grade, parent_name, parent_phone, route_id, stop_id, attendance_status, boarded_at, notes)

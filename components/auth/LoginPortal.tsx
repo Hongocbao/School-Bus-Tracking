@@ -160,7 +160,7 @@ export function LoginPortal() {
           <div>
             <div className="flex items-center gap-1.5">
               <span className="text-base font-extrabold tracking-tight text-slate-900">
-                Sao Mai Bus
+                School Bus
               </span>
               <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-800">
                 PWA
@@ -577,7 +577,7 @@ export function LoginPortal() {
 
       {/* Footer */}
       <footer className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-        <span>© 2026 Sao Mai Bus — Hệ thống Giám sát Xe Buýt Học Sinh</span>
+        <span>© 2026 School Bus Tracking — Hệ thống Giám sát Xe Buýt Học Sinh</span>
         <span>Leaflet + OpenStreetMap • Firebase Realtime • PWA</span>
       </footer>
 

@@ -49,7 +49,7 @@ export const DEMO_ACCOUNTS: DemoAccount[] = [
     username: 'admin',
     email: 'admin@hutechbus.vn',
     password: '123456',
-    displayName: 'Quản trị viên Sao Mai',
+    displayName: 'Quản trị viên Hệ thống',
     subtitle: 'Điều hành toàn đội xe, tuyến đường & học sinh',
     role: 'admin',
   },

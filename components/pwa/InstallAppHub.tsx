@@ -118,7 +118,7 @@ export function InstallAppHub() {
     if (!qrDataUrl) return;
     const link = document.createElement('a');
     link.href = qrDataUrl;
-    link.download = 'qr-tai-app-sao-mai-bus.png';
+    link.download = 'qr-tai-app-school-bus.png';
     link.click();
     pushToast({
       type: 'success',
@@ -144,7 +144,7 @@ export function InstallAppHub() {
                 </div>
                 <div>
                   <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
-                    Tải App Sao Mai Bus
+                    Tải App School Bus
                   </h1>
                   <p className="text-xs text-slate-300 sm:text-sm">
                     {SCHOOL_INFO.name} • Theo dõi xe buýt thời gian thực trên điện thoại & máy tính
@@ -153,7 +153,7 @@ export function InstallAppHub() {
               </div>
 
               <p className="text-sm leading-relaxed text-slate-300">
-                Cài đặt ngay biểu tượng <strong>Sao Mai Bus</strong> lên màn hình
+                Cài đặt ngay biểu tượng <strong>School Bus</strong> lên màn hình
                 chính điện thoại (Android / iPhone) hoặc màn hình máy tính
                 (Windows / macOS) để mở toàn màn hình như ứng dụng thật, phát GPS
                 mượt hơn và xem bản đồ ngay cả khi mạng 4G chập chờn.
@@ -254,7 +254,7 @@ export function InstallAppHub() {
                 Hướng dẫn cài đặt về Điện thoại & Máy tính (3 bước)
               </h2>
               <p className="text-xs text-slate-500">
-                Chọn đúng loại thiết bị bạn đang sử dụng để cài Sao Mai Bus như ứng
+                Chọn đúng loại thiết bị bạn đang sử dụng để cài School Bus như ứng
                 dụng chính thức.
               </p>
             </div>
@@ -334,7 +334,7 @@ export function InstallAppHub() {
                   Mở như App thật ngoài màn hình
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                  Biểu tượng <strong>Sao Mai Bus</strong> sẽ xuất hiện trong ngăn
+                  Biểu tượng <strong>School Bus</strong> sẽ xuất hiện trong ngăn
                   ứng dụng. Chạm để mở toàn màn hình, giữ sáng GPS khi tài xế
                   chạy ngoài đường.
                 </p>
@@ -379,7 +379,7 @@ export function InstallAppHub() {
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
                   Nhấn nút <strong>Thêm (Add)</strong> góc trên phải. Từ nay phụ
-                  huynh và tài xế chỉ cần chạm biểu tượng <strong>Sao Mai Bus</strong>{' '}
+                  huynh và tài xế chỉ cần chạm biểu tượng <strong>School Bus</strong>{' '}
                   ngay trên màn hình iPhone!
                 </p>
               </div>

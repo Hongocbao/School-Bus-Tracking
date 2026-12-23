@@ -1,4 +1,4 @@
-const CACHE_NAME = 'saomai-bus-pwa-v5';
+const CACHE_NAME = 'school-bus-pwa-v6';
 const STATIC_ASSETS = ['/', '/login', '/find-route', '/track', '/history', '/install', '/admin', '/driver', '/parent', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {

@@ -6,7 +6,7 @@ export default function HomePage() {
     <Suspense
       fallback={
         <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm font-medium text-slate-500">
-          Đang mở cổng Sao Mai Bus...
+          Đang mở cổng School Bus Tracking...
         </div>
       }
     >

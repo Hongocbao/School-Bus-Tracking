@@ -9,14 +9,14 @@ import { AiGuideAssistant } from '@/components/ai/AiGuideAssistant';
 import { VoiceCallProvider } from '@/components/call/VoiceCallProvider';
 
 export const metadata: Metadata = {
-  title: 'Sao Mai Bus — Hệ thống Giám sát Xe Buýt Đưa Đón Học Sinh',
+  title: 'School Bus Tracking — Hệ thống Giám sát Xe Buýt Đưa Đón Học Sinh',
   description:
     'Nền tảng web responsive (PWA) giám sát xe buýt trường học theo thời gian thực dành cho Quản trị viên, Tài xế và Phụ huynh.',
-  applicationName: 'Sao Mai Bus',
+  applicationName: 'School Bus',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',
-    title: 'Sao Mai Bus',
+    title: 'School Bus',
   },
   icons: {
     icon: [

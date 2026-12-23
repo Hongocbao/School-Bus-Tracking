@@ -101,7 +101,7 @@ export function QrSharePanel({
     if (!qrDataUrl) return;
     const a = document.createElement('a');
     a.href = qrDataUrl;
-    a.download = `qr-saomaibus-${preset === 'track' ? busCode.toLowerCase() : preset}.png`;
+    a.download = `qr-schoolbus-${preset === 'track' ? busCode.toLowerCase() : preset}.png`;
     a.click();
     pushToast({
       type: 'success',

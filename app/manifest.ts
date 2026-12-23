@@ -3,8 +3,8 @@ import type { MetadataRoute } from 'next';
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: '/',
-    name: 'Sao Mai Bus — Hệ thống Giám sát Xe Buýt Học Sinh',
-    short_name: 'Sao Mai Bus',
+    name: 'School Bus Tracking — Hệ thống Giám sát Xe Buýt Học Sinh',
+    short_name: 'School Bus',
     description:
       'Ứng dụng giám sát xe buýt đưa đón học sinh theo thời gian thực dành cho Quản trị viên, Tài xế và Phụ huynh.',
     start_url: '/login',

@@ -193,7 +193,7 @@ export function TopNav() {
             <div className="leading-tight">
               <div className="flex items-center gap-1.5">
                 <span className="text-sm font-extrabold tracking-tight text-slate-900 sm:text-base">
-                  Sao Mai Bus
+                  School Bus
                 </span>
                 {roleMeta && (
                   <span

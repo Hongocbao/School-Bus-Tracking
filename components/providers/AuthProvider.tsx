@@ -20,7 +20,7 @@ import { accountService } from '@/services';
 import { UserRole } from '@/types';
 import { useTracking } from '@/hooks/useTracking';
 
-const AUTH_STORAGE_KEY = 'saomai_bus_auth_session_v1';
+const AUTH_STORAGE_KEY = 'school_bus_auth_session_v1';
 
 interface AuthContextValue {
   session: AuthSession | null;

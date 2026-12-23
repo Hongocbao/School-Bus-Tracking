@@ -60,7 +60,7 @@ export function SupportTicketManagement() {
     (t) => t.status === 'resolved'
   ).length;
 
-  const adminName = session?.displayName ?? 'Quản trị viên Sao Mai';
+  const adminName = session?.displayName ?? 'Quản trị viên Hệ thống';
 
   const handleSendReply = async (
     ticketId: string,

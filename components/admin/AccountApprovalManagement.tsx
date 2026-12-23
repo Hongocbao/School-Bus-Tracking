@@ -118,7 +118,7 @@ export function AccountApprovalManagement() {
     });
   }, [registeredAccounts, statusFilter, roleFilter, search]);
 
-  const adminName = session?.displayName ?? 'Quản trị viên Sao Mai';
+  const adminName = session?.displayName ?? 'Quản trị viên Hệ thống';
 
   const handleApprove = async (acc: RegisteredAccount) => {
     if (acc.role === 'parent') {

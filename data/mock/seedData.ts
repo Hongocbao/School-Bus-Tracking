@@ -13,9 +13,9 @@ const minutesAgoIso = (mins: number) =>
   new Date(Date.now() - mins * 60 * 1000).toISOString();
 
 export const SCHOOL_INFO = {
-  name: 'Trường Liên cấp Quốc tế Sao Mai',
-  shortName: 'Trường Sao Mai',
-  address: '18 Nguyễn Thị Minh Khai, P. Đa Kao, Quận 1, TP. Hồ Chí Minh',
+  name: 'Hệ thống Giám sát Xe Buýt Học Sinh',
+  shortName: 'Điểm đích cuối tuyến',
+  address: 'TP. Hồ Chí Minh',
   hotline: '028 3829 6688',
   lat: 10.7881,
   lng: 106.7026,
@@ -145,7 +145,7 @@ export const MOCK_STOPS: Stop[] = [
   {
     id: 'stop-105',
     routeId: 'route-01',
-    name: 'Trường Liên cấp Sao Mai',
+    name: 'Điểm đích cuối tuyến (Trường học)',
     address: '18 Nguyễn Thị Minh Khai, Quận 1',
     lat: 10.7881,
     lng: 106.7026,
@@ -198,7 +198,7 @@ export const MOCK_STOPS: Stop[] = [
   {
     id: 'stop-205',
     routeId: 'route-02',
-    name: 'Trường Liên cấp Sao Mai',
+    name: 'Điểm đích cuối tuyến (Trường học)',
     address: '18 Nguyễn Thị Minh Khai, Quận 1',
     lat: 10.7881,
     lng: 106.7026,
@@ -251,7 +251,7 @@ export const MOCK_STOPS: Stop[] = [
   {
     id: 'stop-305',
     routeId: 'route-03',
-    name: 'Trường Liên cấp Sao Mai',
+    name: 'Điểm đích cuối tuyến (Trường học)',
     address: '18 Nguyễn Thị Minh Khai, Quận 1',
     lat: 10.7881,
     lng: 106.7026,
@@ -265,7 +265,7 @@ export const MOCK_BUSES: Bus[] = [
   {
     id: 'bus-01',
     plateNumber: '51B-248.19',
-    name: 'Xe Buýt Sao Mai 01 (Hyundai Solati)',
+    name: 'Xe Buýt 01 (Hyundai Solati)',
     capacity: 16,
     driverName: 'Nguyễn Văn Minh',
     driverPhone: '0903456781',
@@ -284,7 +284,7 @@ export const MOCK_BUSES: Bus[] = [
   {
     id: 'bus-02',
     plateNumber: '51B-392.45',
-    name: 'Xe Buýt Sao Mai 02 (Hyundai County)',
+    name: 'Xe Buýt 02 (Hyundai County)',
     capacity: 29,
     driverName: 'Trần Hoàng Nam',
     driverPhone: '0918234562',
@@ -303,7 +303,7 @@ export const MOCK_BUSES: Bus[] = [
   {
     id: 'bus-03',
     plateNumber: '51B-605.88',
-    name: 'Xe Buýt Sao Mai 03 (Thaco Meadow)',
+    name: 'Xe Buýt 03 (Thaco Meadow)',
     capacity: 24,
     driverName: 'Lê Quốc Bảo',
     driverPhone: '0987654323',

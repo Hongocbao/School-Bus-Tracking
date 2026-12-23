@@ -115,7 +115,7 @@ function createSeedTickets(): SupportTicket[] {
       replies: [
         {
           id: 'rep-seed-01',
-          senderName: 'Quản trị viên Sao Mai',
+          senderName: 'Quản trị viên Hệ thống',
           senderRole: 'admin',
           message:
             'Chào chị Hà, Tuyến 01 (xe 51B-248.19) đón tại Ngã tư Hàng Xanh lúc 06:42 rất thuận tiện. Văn phòng đang tiến hành duyệt hồ sơ đăng ký cho bé Khang ngay hôm nay ạ.',
