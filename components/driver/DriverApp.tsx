@@ -18,6 +18,7 @@ import {
   History,
   Map as MapIcon,
   MapPin,
+  Moon,
   Navigation,
   Pause,
   Phone,
@@ -66,19 +67,31 @@ import { ContactSupportPanel } from '@/components/support/ContactSupportPanel';
 import { QuickCallButton } from '@/components/call/QuickCallButton';
 import { SCHOOL_INFO } from '@/data/mock';
 import {
+  estimateMultiStopEtas,
   evaluateRouteDeviation,
   formatCompassDirection,
   generateTripId,
   getLiveTransportMode,
   getPolylineLengthKm,
   GpsNoiseFilter,
+  haversineDistanceKm,
   isInsecureMobileContext,
   liveGpsService,
   postTelemetryToServer,
   reverseGeocodePoint,
   SimulationSpeed,
   toLiveBusCode,
+  trackingStore,
 } from '@/services';
+
+const ACTIVE_DRIVER_GPS_KEY = 'school_bus_active_driver_gps_v1';
+
+interface SavedActiveGpsSession {
+  busId: string;
+  busCode: string;
+  tripId: string;
+  startedAt: number;
+}
 
 type DriverTab = 'trip' | 'attendance' | 'map' | 'incident';
 
@@ -194,8 +207,15 @@ export function DriverApp() {
   const [copiedTrackLink, setCopiedTrackLink] = useState(false);
   const [savingFieldSample, setSavingFieldSample] = useState(false);
   const [pinningCurrentStop, setPinningCurrentStop] = useState(false);
+  const [batterySaverHud, setBatterySaverHud] = useState(false);
+  const [offlineQueuedCount, setOfflineQueuedCount] = useState(0);
+  const [recoverableSession, setRecoverableSession] =
+    useState<SavedActiveGpsSession | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const watchIdRef = useRef<number | null>(null);
+  const liveGpsActiveRef = useRef(false);
+  const activeTripIdRef = useRef('');
   const trailPointsRef = useRef<GpsTrailPoint[]>([]);
   const noiseFilterRef = useRef<GpsNoiseFilter>(new GpsNoiseFilter());
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
@@ -337,18 +357,112 @@ export function DriverApp() {
     setWakeLockEnabled(false);
   }, []);
 
-  // Tự kích hoạt lại Wake Lock khi tài xế mở lại tab trình duyệt
+  // Đồng bộ ref + đồng hồ đếm từng giây để cập nhật ETA & thời gian chạy
   useEffect(() => {
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && wantWakeLockRef.current) {
+    liveGpsActiveRef.current = liveGpsActive;
+  }, [liveGpsActive]);
+
+  useEffect(() => {
+    activeTripIdRef.current = activeTripId;
+  }, [activeTripId]);
+
+  useEffect(() => {
+    const t = setInterval(() => {
+      setNowMs(Date.now());
+      setOfflineQueuedCount(liveGpsService.getOfflineQueueCount());
+    }, 2000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Kiểm tra phiên ghi GPS thật bị gián đoạn (do reload hoặc tắt màn hình lâu) để khôi phục ngay
+  useEffect(() => {
+    if (typeof window === 'undefined' || !bus) return;
+    try {
+      const raw = window.localStorage.getItem(ACTIVE_DRIVER_GPS_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as SavedActiveGpsSession;
+      if (
+        saved &&
+        saved.busId === bus.id &&
+        saved.tripId &&
+        Date.now() - saved.startedAt < 12 * 60 * 60 * 1000
+      ) {
+        const localPts = liveGpsService.getLocalTrail(saved.busCode, saved.tripId);
+        if (localPts.length > 0) {
+          setRecoverableSession(saved);
+          setActiveTripId((prev) => prev || saved.tripId);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, [bus]);
+
+  // Tự kích hoạt lại Wake Lock + bắt ngay tọa độ mới & đồng bộ bù hàng đợi offline khi mở lại màn hình / có lại 4G
+  useEffect(() => {
+    const syncOnWakeOrOnline = () => {
+      if (wantWakeLockRef.current && document.visibilityState === 'visible') {
         void acquireWakeLock();
       }
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        void liveGpsService.flushOfflineQueue().then((flushed) => {
+          setOfflineQueuedCount(liveGpsService.getOfflineQueueCount());
+          if (flushed > 0) {
+            pushToast({
+              type: 'success',
+              title: `Đã đồng bộ bù ${flushed} điểm GPS lên máy chủ`,
+              description: 'Dữ liệu hành trình lưu tạm lúc mất sóng đã được đẩy đầy đủ.',
+            });
+          }
+        });
+      }
+      // Khi vừa mở sáng màn hình lại trong lúc đang phát GPS thật: chụp ngay 1 điểm mới để nối liền vệt đường
+      if (
+        liveGpsActiveRef.current &&
+        document.visibilityState === 'visible' &&
+        typeof navigator !== 'undefined' &&
+        navigator.geolocation &&
+        bus
+      ) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const tripId = activeTripIdRef.current || generateTripId(busCode);
+            const payload: LiveGpsPayload = {
+              busId: busCode,
+              tripId,
+              lat: Number(pos.coords.latitude.toFixed(6)),
+              lng: Number(pos.coords.longitude.toFixed(6)),
+              speedKmh:
+                pos.coords.speed !== null && pos.coords.speed >= 0
+                  ? Number((pos.coords.speed * 3.6).toFixed(1))
+                  : lastLivePayload?.speedKmh ?? 0,
+              heading:
+                pos.coords.heading !== null && !Number.isNaN(pos.coords.heading)
+                  ? Math.round(pos.coords.heading)
+                  : lastLivePayload?.heading ?? bus.heading,
+              accuracy: Math.round(pos.coords.accuracy ?? 20),
+              status: 'running',
+              updatedAt: Date.now(),
+            };
+            setLastLivePayload(payload);
+            updateBusGps(bus.id, payload.lat, payload.lng, Math.round(payload.speedKmh));
+            void liveGpsService.publishLiveGps(payload, true);
+          },
+          () => undefined,
+          { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 }
+        );
+      }
     };
-    document.addEventListener('visibilitychange', handleVisibility);
+
+    document.addEventListener('visibilitychange', syncOnWakeOrOnline);
+    window.addEventListener('online', syncOnWakeOrOnline);
+    window.addEventListener('pageshow', syncOnWakeOrOnline);
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('visibilitychange', syncOnWakeOrOnline);
+      window.removeEventListener('online', syncOnWakeOrOnline);
+      window.removeEventListener('pageshow', syncOnWakeOrOnline);
     };
-  }, [acquireWakeLock]);
+  }, [acquireWakeLock, bus, busCode, lastLivePayload?.heading, lastLivePayload?.speedKmh, pushToast, updateBusGps]);
 
   // Dừng phát GPS thật an toàn
   const stopRealGpsBroadcast = useCallback(
@@ -362,6 +476,15 @@ export function DriverApp() {
         watchIdRef.current = null;
       }
       setLiveGpsActive(false);
+      setBatterySaverHud(false);
+      setRecoverableSession(null);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(ACTIVE_DRIVER_GPS_KEY);
+        } catch {
+          // ignore
+        }
+      }
       await releaseWakeLock();
 
       if (bus) {
@@ -405,8 +528,8 @@ export function DriverApp() {
     };
   }, []);
 
-  // Bắt đầu phát GPS thật ngoài đường (watchPosition + lọc nhiễu + giữ sáng màn hình)
-  const startRealGpsBroadcast = async () => {
+  // Bắt đầu phát GPS thật ngoài đường (watchPosition + lọc nhiễu + giữ sáng màn hình + tự khôi phục phiên)
+  const startRealGpsBroadcast = async (resumeTripId?: string) => {
     if (!bus) return;
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setGpsError('Trình duyệt trên thiết bị này không hỗ trợ Geolocation GPS.');
@@ -436,9 +559,27 @@ export function DriverApp() {
     noiseFilterRef.current.reset();
     setFilterStats(INITIAL_FILTER_STATS);
 
-    const tripId = generateTripId(busCode);
+    const tripId = resumeTripId || generateTripId(busCode);
     setActiveTripId(tripId);
     setLiveGpsActive(true);
+    setRecoverableSession(null);
+
+    if (typeof window !== 'undefined') {
+      try {
+        const sessionObj: SavedActiveGpsSession = {
+          busId: bus.id,
+          busCode,
+          tripId,
+          startedAt: Date.now(),
+        };
+        window.localStorage.setItem(
+          ACTIVE_DRIVER_GPS_KEY,
+          JSON.stringify(sessionObj)
+        );
+      } catch {
+        // ignore
+      }
+    }
 
     if (bus.tripStatus !== 'in_progress') {
       await startTrip(bus.id);
@@ -447,10 +588,12 @@ export function DriverApp() {
     const locked = await acquireWakeLock();
     pushToast({
       type: 'success',
-      title: `Đang phát GPS thật cho ${busCode}`,
+      title: resumeTripId
+        ? `Đang tiếp tục ghi GPS chuyến ${tripId}`
+        : `Đang phát GPS thật cho ${busCode}`,
       description: locked
-        ? 'Đã bật bộ lọc nhiễu GPS và chế độ giữ sáng màn hình.'
-        : 'Đã bật bộ lọc nhiễu GPS (đang phát liên tục lên hệ thống).',
+        ? 'Đã bật lọc nhiễu GPS, tự tính ETA trạm kế tiếp & giữ sáng màn hình.'
+        : 'Đã bật lọc nhiễu GPS & tự tính ETA trạm kế tiếp. Nên bật "Màn hình tối tiết kiệm pin" khi chạy xe.',
     });
 
     const id = navigator.geolocation.watchPosition(
@@ -485,6 +628,34 @@ export function DriverApp() {
 
         setLastLivePayload(payload);
         updateBusGps(bus.id, payload.lat, payload.lng, Math.round(payload.speedKmh));
+
+        // Tự động nhận diện khi xe thực tế đi qua từng trạm (< 140m) để nhảy sang trạm kế tiếp
+        if (routeStops.length > 0) {
+          const curBus = trackingStore
+            .getSnapshot()
+            .buses.find((b) => b.id === bus.id);
+          const curIdx = curBus?.currentStopIndex ?? 0;
+          for (let i = curIdx; i < routeStops.length; i++) {
+            const st = routeStops[i];
+            const distM =
+              haversineDistanceKm(
+                { lat: payload.lat, lng: payload.lng },
+                { lat: st.lat, lng: st.lng }
+              ) * 1000;
+            if (distM <= 140) {
+              const nextIdx = Math.min(routeStops.length - 1, i + 1);
+              if (nextIdx > curIdx) {
+                trackingStore.updateBusTelemetry(bus.id, {
+                  currentStopIndex: nextIdx,
+                  routeProgress: Number(
+                    Math.min(1, nextIdx / Math.max(1, routeStops.length - 1)).toFixed(3)
+                  ),
+                });
+              }
+              break;
+            }
+          }
+        }
 
         // Chỉ append điểm mới vào vệt đường khi xe thực sự di chuyển (không phải heartbeat tại chỗ)
         void liveGpsService.publishLiveGps(payload, !result.isHeartbeat);
@@ -678,6 +849,80 @@ export function DriverApp() {
     driverRouteDeviation,
   ]);
 
+  // Tính dự đoán ETA đến trạm tiếp theo & tốc độ đo thực tế (Hiện tại / TB / Max / Quãng đường đã đi)
+  const driverEtaBundle = useMemo(() => {
+    if (!bus || routeStops.length === 0) return null;
+    const pos = {
+      lat: lastLivePayload?.lat ?? bus.currentLat,
+      lng: lastLivePayload?.lng ?? bus.currentLng,
+    };
+    const liveSpeed = lastLivePayload?.speedKmh ?? bus.speedKmh;
+    return estimateMultiStopEtas({
+      busPos: pos,
+      liveSpeedKmh: liveSpeed,
+      trailPoints,
+      stops: routeStops.map((s) => ({
+        id: s.id,
+        name: s.name,
+        lat: s.lat,
+        lng: s.lng,
+        orderIndex: s.orderIndex,
+        scheduledTime: s.scheduledTime,
+        isSchool: s.isSchool,
+      })),
+      currentStopIndex: bus.currentStopIndex,
+      busTripStatus: bus.tripStatus,
+      manualFallbackSpeedKmh: 28,
+      nowMs,
+      sequentialChain: true,
+    });
+  }, [
+    bus,
+    lastLivePayload?.lat,
+    lastLivePayload?.lng,
+    lastLivePayload?.speedKmh,
+    routeStops,
+    trailPoints,
+    nowMs,
+  ]);
+
+  const driverEtaByStopId = useMemo(
+    () =>
+      new Map(
+        (driverEtaBundle?.estimates ?? []).map((est) => [est.stopId, est])
+      ),
+    [driverEtaBundle]
+  );
+
+  const nextUpcomingStopEta = useMemo(() => {
+    if (!driverEtaBundle) return null;
+    return (
+      driverEtaBundle.estimates.find((e) => e.status !== 'passed') ??
+      driverEtaBundle.estimates[driverEtaBundle.estimates.length - 1] ??
+      null
+    );
+  }, [driverEtaBundle]);
+
+  const measuredTripStats = useMemo(() => {
+    const distanceKm = getPolylineLengthKm(trailPoints);
+    const movingSpeeds = trailPoints
+      .map((p) => p.speedKmh)
+      .filter((v) => typeof v === 'number' && v >= 2);
+    const avgSpeedKmh =
+      movingSpeeds.length > 0
+        ? Number(
+            (
+              movingSpeeds.reduce((sum, v) => sum + v, 0) / movingSpeeds.length
+            ).toFixed(1)
+          )
+        : 0;
+    const maxSpeedKmh =
+      trailPoints.length > 0
+        ? Number(Math.max(0, ...trailPoints.map((p) => p.speedKmh)).toFixed(1))
+        : 0;
+    return { distanceKm, avgSpeedKmh, maxSpeedKmh };
+  }, [trailPoints]);
+
   if (!bus) {
     return (
       <div className="mx-auto max-w-lg px-4 py-12 text-center text-sm text-slate-500">
@@ -781,6 +1026,40 @@ export function DriverApp() {
               <strong>HTTPS</strong> hoặc{' '}
               <code className="font-mono">localhost</code> để kiểm thử.
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* KHÔI PHỤC PHIÊN PHÁT GPS BỊ GIÁN ĐOẠN (DO TẮT MÀN HÌNH / RELOAD) */}
+      {recoverableSession && !liveGpsActive && (
+        <div className="mb-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-3.5 text-emerald-950 shadow-2xs">
+          <p className="text-xs font-extrabold text-emerald-900">
+            Phát hiện chuyến GPS chưa kết thúc ({recoverableSession.tripId})
+          </p>
+          <p className="mt-0.5 text-[11.5px] text-emerald-800">
+            Đã lưu sẵn {trailPoints.length} điểm ({measuredTripStats.distanceKm.toFixed(2)} km). Bạn có thể bấm tiếp tục ghi tiếp hành trình này hoặc lưu ngay vào Lịch sử.
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void startRealGpsBroadcast(recoverableSession.tripId)}
+              className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+            >
+              Tiếp tục ghi GPS
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void handleSaveRealGpsSample(false);
+                setRecoverableSession(null);
+                if (typeof window !== 'undefined') {
+                  window.localStorage.removeItem(ACTIVE_DRIVER_GPS_KEY);
+                }
+              }}
+              className="rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+            >
+              Lưu vào Lịch sử
+            </button>
           </div>
         </div>
       )}
@@ -1103,6 +1382,27 @@ export function DriverApp() {
                 </button>
               </div>
 
+              {/* Nút Màn hình tối tiết kiệm pin (giữ GPS chạy ổn định khi đi ngoài đường) */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!wakeLockEnabled) {
+                    void acquireWakeLock();
+                  }
+                  setBatterySaverHud(true);
+                }}
+                className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-indigo-400/35 bg-indigo-500/15 px-3.5 py-2 text-xs font-bold text-indigo-200 transition hover:bg-indigo-500/25"
+              >
+                <Moon className="h-4 w-4 text-indigo-300" />
+                <span>Màn hình tối tiết kiệm pin (Giữ GPS không bị OS ngắt)</span>
+              </button>
+
+              <p className="rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
+                <strong className="text-amber-300">Lưu ý chạy ngoài đường:</strong>{' '}
+                Trình duyệt điện thoại sẽ tạm ngủ GPS nếu bạn bấm nút khóa tắt hẳn màn hình lâu. Hãy dùng{' '}
+                <strong>Giữ sáng</strong> hoặc <strong>Màn hình tối tiết kiệm pin</strong> để ghi liên tục 100%; nếu lỡ khóa máy hoặc mất 4G ({offlineQueuedCount} gói chờ), khi mở lại app sẽ tự nối vị trí &amp; đồng bộ bù ngay.
+              </p>
+
               {/* Thanh chọn tốc độ & kịch bản kiểm thử thiết bị khi đang giả lập */}
               {isThisBusSimulating && (
                 <div className="space-y-2 rounded-xl bg-slate-800/90 px-3.5 py-2.5 text-xs">
@@ -1246,6 +1546,73 @@ export function DriverApp() {
             )}
           </div>
 
+          {/* CARD DỰ ĐOÁN ETA ĐẾN TRẠM TIẾP THEO & TỐC ĐỘ ĐO THỰC TẾ */}
+          {driverEtaBundle && nextUpcomingStopEta && (
+            <div className="rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50 via-white to-amber-50/50 p-4 shadow-2xs">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2.5 py-0.5 text-[10.5px] font-extrabold uppercase text-white">
+                    <Navigation className="h-3 w-3" />
+                    Trạm tiếp theo (#{nextUpcomingStopEta.orderIndex})
+                  </span>
+                  <h2 className="mt-1.5 truncate text-base font-extrabold text-slate-900">
+                    {nextUpcomingStopEta.stopName}
+                  </h2>
+                  <p className="text-[11px] font-medium text-slate-500">
+                    {driverEtaBundle.speedInfo.sourceLabel} ({driverEtaBundle.speedInfo.speedKmh} km/h)
+                  </p>
+                </div>
+                <div className="shrink-0 rounded-xl bg-slate-900 px-3 py-2 text-right text-white">
+                  <p className="text-[10px] font-bold uppercase text-amber-300">
+                    Dự đoán đến
+                  </p>
+                  <p className="font-mono text-lg font-extrabold text-white">
+                    {nextUpcomingStopEta.etaMinutes === 0
+                      ? 'Sắp tới'
+                      : `~${nextUpcomingStopEta.etaMinutes} phút`}
+                  </p>
+                  <p className="font-mono text-[10.5px] text-slate-300">
+                    {nextUpcomingStopEta.distanceMeters < 1000
+                      ? `${nextUpcomingStopEta.distanceMeters} m`
+                      : `${nextUpcomingStopEta.distanceKm.toFixed(2)} km`}{' '}
+                    • {nextUpcomingStopEta.estimatedArrivalTime}
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-3 grid grid-cols-4 gap-2 text-center">
+                <div className="rounded-xl border border-slate-200/80 bg-white px-2 py-2">
+                  <p className="text-[10px] font-semibold text-slate-500">Hiện tại</p>
+                  <p className="mt-0.5 font-mono text-sm font-extrabold text-amber-600">
+                    {lastLivePayload?.speedKmh ?? bus.speedKmh}
+                    <span className="ml-0.5 text-[9.5px] font-normal text-slate-400">km/h</span>
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-white px-2 py-2">
+                  <p className="text-[10px] font-semibold text-slate-500">Tốc độ TB</p>
+                  <p className="mt-0.5 font-mono text-sm font-extrabold text-blue-700">
+                    {measuredTripStats.avgSpeedKmh}
+                    <span className="ml-0.5 text-[9.5px] font-normal text-slate-400">km/h</span>
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-white px-2 py-2">
+                  <p className="text-[10px] font-semibold text-slate-500">Tối đa</p>
+                  <p className="mt-0.5 font-mono text-sm font-extrabold text-emerald-700">
+                    {measuredTripStats.maxSpeedKmh}
+                    <span className="ml-0.5 text-[9.5px] font-normal text-slate-400">km/h</span>
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-white px-2 py-2">
+                  <p className="text-[10px] font-semibold text-slate-500">Đã đi</p>
+                  <p className="mt-0.5 font-mono text-sm font-extrabold text-slate-900">
+                    {measuredTripStats.distanceKm.toFixed(2)}
+                    <span className="ml-0.5 text-[9.5px] font-normal text-slate-400">km</span>
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Thẻ chia sẻ nhanh link /track cho thiết bị thứ 2 */}
           <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
             <div className="flex items-center justify-between gap-2">
@@ -1351,7 +1718,17 @@ export function DriverApp() {
                       <p className="truncate text-xs text-slate-500">
                         {stop.address}
                       </p>
-                      <div className="mt-1.5 flex items-center gap-2 text-[11px]">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        {stop.isOrigin && (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">
+                            Xuất bến
+                          </span>
+                        )}
+                        {stop.isSchool && (
+                          <span className="rounded-full bg-slate-900 px-2 py-0.5 font-bold text-amber-400">
+                            Đích đến
+                          </span>
+                        )}
                         {isCurrent && (
                           <span className="rounded-full bg-amber-200 px-2 py-0.5 font-bold text-amber-900">
                             Trạm kế tiếp
@@ -1362,9 +1739,25 @@ export function DriverApp() {
                             Đã đi qua
                           </span>
                         )}
-                        {!stop.isSchool && (
+                        {!isPassed &&
+                          (() => {
+                            const est = driverEtaByStopId.get(stop.id);
+                            if (!est || est.status === 'passed') return null;
+                            return (
+                              <span className="rounded-full bg-blue-50 px-2 py-0.5 font-mono text-[10.5px] font-bold text-blue-800 ring-1 ring-blue-200">
+                                {est.etaMinutes === 0
+                                  ? 'Đang tới'
+                                  : `~${est.etaMinutes}p • ${
+                                      est.distanceMeters < 1000
+                                        ? `${est.distanceMeters}m`
+                                        : `${est.distanceKm.toFixed(1)} km`
+                                    } (${est.estimatedArrivalTime})`}
+                              </span>
+                            );
+                          })()}
+                        {!stop.isSchool && stopStudents.length > 0 && (
                           <span className="font-semibold text-slate-600">
-                            {stopStudents.length} học sinh tại trạm
+                            {stopStudents.length} HS
                           </span>
                         )}
                       </div>
@@ -2009,6 +2402,84 @@ export function DriverApp() {
           })}
         </div>
       </nav>
+
+      {/* MÀN HÌNH TỐI TIẾT KIỆM PIN (OLED HUD — GIỮ WAKE LOCK & GPS CHẠY LIÊN TỤC NGOÀI ĐƯỜNG) */}
+      {batterySaverHud && (
+        <div
+          role="dialog"
+          aria-label="Màn hình tối tiết kiệm pin giữ GPS"
+          className="fixed inset-0 z-[1180] flex flex-col items-center justify-between bg-black px-6 py-10 text-slate-200 select-none"
+        >
+          <div className="flex flex-col items-center gap-2 text-center">
+            <span className="inline-flex items-center gap-2 rounded-full border border-emerald-500/40 bg-emerald-950/70 px-3.5 py-1 text-xs font-bold text-emerald-400">
+              <Radio className="h-3.5 w-3.5 animate-pulse" />
+              {liveGpsActive
+                ? `ĐANG PHÁT GPS THẬT • ${busCode}`
+                : isThisBusSimulating
+                  ? `ĐANG GIẢ LẬP GPS • ${busCode}`
+                  : `CHẾ ĐỘ GIỮ SÁNG • ${busCode}`}
+            </span>
+            <p className="text-xs text-slate-500">
+              {route?.name ?? bus.plateNumber} • Wake Lock:{' '}
+              {wakeLockEnabled ? 'BẬT' : 'Đang giữ sáng'}
+            </p>
+          </div>
+
+          <div className="flex flex-col items-center text-center">
+            <p className="font-mono text-7xl font-extrabold tracking-tight text-amber-400">
+              {lastLivePayload?.speedKmh ?? bus.speedKmh}
+            </p>
+            <p className="mt-1 text-sm font-bold uppercase tracking-widest text-slate-500">
+              km/h
+            </p>
+
+            {nextUpcomingStopEta && (
+              <div className="mt-6 w-full max-w-xs rounded-2xl border border-slate-800 bg-slate-950/90 px-5 py-4">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Trạm kế tiếp (#{nextUpcomingStopEta.orderIndex})
+                </p>
+                <p className="mt-1 text-base font-extrabold text-white">
+                  {nextUpcomingStopEta.stopName}
+                </p>
+                <p className="mt-1 font-mono text-xl font-extrabold text-emerald-400">
+                  {nextUpcomingStopEta.etaMinutes === 0
+                    ? 'Đang tới trạm'
+                    : `~${nextUpcomingStopEta.etaMinutes} phút`}
+                  <span className="ml-2 text-xs font-semibold text-slate-400">
+                    (
+                    {nextUpcomingStopEta.distanceMeters < 1000
+                      ? `${nextUpcomingStopEta.distanceMeters}m`
+                      : `${nextUpcomingStopEta.distanceKm.toFixed(2)} km`}
+                    )
+                  </span>
+                </p>
+              </div>
+            )}
+
+            <div className="mt-4 flex items-center gap-5 font-mono text-xs text-slate-400">
+              <span>Đã đi: {measuredTripStats.distanceKm.toFixed(2)} km</span>
+              <span>•</span>
+              <span>TB: {measuredTripStats.avgSpeedKmh} km/h</span>
+              <span>•</span>
+              <span>{trailPoints.length} điểm</span>
+            </div>
+          </div>
+
+          <div className="w-full max-w-xs space-y-2 text-center">
+            <button
+              type="button"
+              onClick={() => setBatterySaverHud(false)}
+              className="flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl border border-slate-700 bg-slate-900 px-5 py-3 text-sm font-extrabold text-white active:scale-[0.98]"
+            >
+              <Sun className="h-4 w-4 text-amber-400" />
+              <span>Chạm để mở lại giao diện điều khiển</span>
+            </button>
+            <p className="text-[10.5px] text-slate-600">
+              Không bấm nút nguồn khóa màn hình để hệ điều hành không ngắt GPS.
+            </p>
+          </div>
+        </div>
+      )}
 
       <ConfirmDialog
         open={confirmEndTrip}

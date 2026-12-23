@@ -18,8 +18,17 @@ import { calculateBearing, haversineDistanceKm } from './geoService';
 
 const LIVE_STORAGE_PREFIX = 'school_bus_live_gps_';
 const HISTORY_STORAGE_PREFIX = 'school_bus_gps_history_';
+const OFFLINE_QUEUE_STORAGE_KEY = 'school_bus_offline_gps_queue_v1';
 const LIVE_BROADCAST_CHANNEL = 'school_bus_live_gps_channel_v1';
-const MAX_LOCAL_TRAIL_POINTS = 400;
+const MAX_LOCAL_TRAIL_POINTS = 600;
+const MAX_OFFLINE_QUEUE = 180;
+
+interface QueuedGpsUpload {
+  busCode: string;
+  payload: LiveGpsPayload;
+  trailPoint: GpsTrailPoint;
+  appendTrail: boolean;
+}
 
 /** Chuyển ID nội bộ (bus-01) -> mã chuẩn Skill (BUS-01), tránh trùng mã với ID ngẫu nhiên */
 export function toLiveBusCode(busIdOrCode: string): string {
@@ -360,6 +369,69 @@ class LiveGpsService {
     return this.channel;
   }
 
+  private readOfflineQueue(): QueuedGpsUpload[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as QueuedGpsUpload[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writeOfflineQueue(queue: QueuedGpsUpload[]) {
+    if (typeof window === 'undefined') return;
+    try {
+      if (queue.length === 0) {
+        window.localStorage.removeItem(OFFLINE_QUEUE_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(
+          OFFLINE_QUEUE_STORAGE_KEY,
+          JSON.stringify(queue.slice(-MAX_OFFLINE_QUEUE))
+        );
+      }
+    } catch {
+      // ignore quota error
+    }
+  }
+
+  public getOfflineQueueCount(): number {
+    return this.readOfflineQueue().length;
+  }
+
+  /** Đồng bộ bù toàn bộ gói GPS đã lưu đệm lúc mất sóng 4G/tắt màn hình lên Firebase RTDB */
+  public async flushOfflineQueue(): Promise<number> {
+    const db = getFirebaseDatabase();
+    if (!db) return 0;
+    const queue = this.readOfflineQueue();
+    if (queue.length === 0) return 0;
+
+    const remaining: QueuedGpsUpload[] = [];
+    let flushed = 0;
+
+    for (let i = 0; i < queue.length; i++) {
+      const item = queue[i];
+      try {
+        await set(ref(db, `buses/${item.busCode}/live`), item.payload);
+        if (item.appendTrail) {
+          await push(
+            ref(db, `buses/${item.busCode}/history/${item.payload.tripId}`),
+            item.trailPoint
+          );
+        }
+        flushed += 1;
+      } catch {
+        remaining.push(...queue.slice(i));
+        break;
+      }
+    }
+
+    this.writeOfflineQueue(remaining);
+    return flushed;
+  }
+
   public getLocalLive(busIdOrCode: string): LiveGpsPayload | null {
     if (typeof window === 'undefined') return null;
     try {
@@ -461,6 +533,10 @@ class LiveGpsService {
     const db = getFirebaseDatabase();
     if (db) {
       try {
+        // Nếu đang có điểm cũ nằm trong hàng đợi offline, đẩy bù trước để vệt GPS không bị đứt
+        if (this.getOfflineQueueCount() > 0) {
+          await this.flushOfflineQueue();
+        }
         await set(ref(db, `buses/${busCode}/live`), normalized);
         if (appendTrail) {
           await push(
@@ -469,7 +545,15 @@ class LiveGpsService {
           );
         }
       } catch {
-        // Không làm treo giao diện tài xế nếu chập chờn mạng di động
+        // Lưu tạm vào hàng đợi cục bộ để tự động đồng bộ bù khi có mạng 4G trở lại
+        const existingQueue = this.readOfflineQueue();
+        existingQueue.push({
+          busCode,
+          payload: normalized,
+          trailPoint,
+          appendTrail,
+        });
+        this.writeOfflineQueue(existingQueue);
       }
     }
   }
