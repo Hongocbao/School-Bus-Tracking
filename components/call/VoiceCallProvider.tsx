@@ -823,12 +823,13 @@ export function VoiceCallProvider({
     >
       {children}
 
-      {/* Không dùng display:none (hidden) để tránh Safari/Chrome di động chặn phát âm thanh */}
+      {/* Bắt buộc display:block (vì <audio> không có controls mặc định là display:none trên Chrome/Safari) */}
       <audio
         ref={remoteAudioRef}
         autoPlay
         playsInline
-        className="pointer-events-none fixed h-px w-px opacity-0"
+        style={{ display: 'block' }}
+        className="pointer-events-none fixed bottom-0 left-0 block h-px w-px opacity-0"
       />
 
       {/* Thanh thông báo CUỘC GỌI ĐẾN nổi toàn hệ thống */}

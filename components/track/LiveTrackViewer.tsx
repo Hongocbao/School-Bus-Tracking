@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -120,6 +120,10 @@ export function LiveTrackViewer() {
   const [snappedTrailPoints, setSnappedTrailPoints] = useState<GpsTrailPoint[]>(
     []
   );
+  const [trailSnapSource, setTrailSnapSource] = useState<
+    'osrm_match' | 'osrm_route' | 'raw'
+  >('raw');
+  const lastSnappedCountRef = useRef<number>(0);
   const [showTrail, setShowTrail] = useState(true);
   const [followBus, setFollowBus] = useState(true);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -239,16 +243,21 @@ export function LiveTrackViewer() {
   useEffect(() => {
     if (trailPoints.length < 2) {
       setSnappedTrailPoints(trailPoints);
+      setTrailSnapSource('raw');
+      lastSnappedCountRef.current = 0;
       return;
     }
     let cancelled = false;
+    const delayMs = lastSnappedCountRef.current === 0 ? 350 : 650;
     const timer = setTimeout(() => {
       void snapTrailToRoads(trailPoints).then((res) => {
         if (!cancelled && res.points.length >= 2) {
           setSnappedTrailPoints(res.points);
+          setTrailSnapSource(res.source);
+          lastSnappedCountRef.current = trailPoints.length;
         }
       });
-    }, 900);
+    }, delayMs);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -993,6 +1002,11 @@ export function LiveTrackViewer() {
                 Vệt GPS thực tế ({trailPoints.length} điểm •{' '}
                 {trailDistanceKm.toFixed(2)} km)
               </span>
+              {trailPoints.length >= 2 && trailSnapSource !== 'raw' && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                  Đã bám đường thật (OSRM)
+                </span>
+              )}
               <span className="flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-full bg-rose-600" />
                 Trạm đích ETA
