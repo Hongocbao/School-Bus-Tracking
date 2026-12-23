@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { MOCK_BUSES, MOCK_ROUTES, MOCK_STOPS } from '@/data/mock';
 import {
   DEFAULT_OFF_ROUTE_THRESHOLD_METERS,
@@ -50,6 +51,82 @@ const latestByBus = new Map<string, StoredBusTelemetry>();
 const recentPackets: StoredBusTelemetry[] = [];
 const MAX_RECENT_PACKETS = 30;
 
+async function resolveFirebaseRtdbUrl(): Promise<string> {
+  try {
+    const { env } = await getCloudflareContext({ async: true });
+    const cfUrl = (env as Record<string, unknown>)
+      ?.NEXT_PUBLIC_FIREBASE_DATABASE_URL;
+    if (typeof cfUrl === 'string' && cfUrl.trim().startsWith('https://')) {
+      return cfUrl.trim().replace(/\/+$/, '');
+    }
+  } catch {
+    // Môi trường Node.js cục bộ
+  }
+  const envUrl = process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL?.trim() || '';
+  return envUrl.startsWith('https://') ? envUrl.replace(/\/+$/, '') : '';
+}
+
+async function persistTelemetryToRtdb(
+  rtdbUrl: string,
+  entry: StoredBusTelemetry
+): Promise<boolean> {
+  if (!rtdbUrl) return false;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(
+      `${rtdbUrl}/serverTelemetry/buses/${encodeURIComponent(entry.busCode)}.json`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(entry),
+        signal: controller.signal,
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function readTelemetryFromRtdb(
+  rtdbUrl: string,
+  filterCode: string | null
+): Promise<StoredBusTelemetry[] | null> {
+  if (!rtdbUrl) return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3000);
+  try {
+    const targetUrl = filterCode
+      ? `${rtdbUrl}/serverTelemetry/buses/${encodeURIComponent(filterCode)}.json`
+      : `${rtdbUrl}/serverTelemetry/buses.json`;
+    const res = await fetch(targetUrl, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as unknown;
+    if (!json) return [];
+    if (filterCode) {
+      const single = json as StoredBusTelemetry;
+      return typeof single?.busCode === 'string' ? [single] : [];
+    }
+    if (typeof json === 'object') {
+      return Object.values(json as Record<string, StoredBusTelemetry>).filter(
+        (v) => v && typeof v.busCode === 'string'
+      );
+    }
+    return [];
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function normalizeBusCode(input: string): string {
   const clean = input.trim().toUpperCase();
   const strict = clean.match(/^BUS[-_]?(\d+)$/);
@@ -80,8 +157,8 @@ function isValidGeoPoint(p: unknown): p is GeoPoint {
 /**
  * POST /api/gps/telemetry
  * Endpoint server tiếp nhận gói tin vị trí & thời gian từ thiết bị GPS trên xe (hoặc Client mô phỏng).
- * Server tự động xác thực tọa độ, tính độ lệch so với tuyến quy định (Off-Route Detection)
- * và đánh giá tình trạng kết nối (Online / Chậm / Mất kết nối).
+ * Server tự động xác thực tọa độ, tính độ lệch so với tuyến quy định (Off-Route Detection),
+ * đánh giá tình trạng kết nối và lưu trạng thái gần nhất lên Firebase RTDB.
  */
 export async function POST(request: NextRequest) {
   const serverReceivedAt = Date.now();
@@ -230,10 +307,14 @@ export async function POST(request: NextRequest) {
     recentPackets.length = MAX_RECENT_PACKETS;
   }
 
+  const rtdbUrl = await resolveFirebaseRtdbUrl();
+  const persisted = await persistTelemetryToRtdb(rtdbUrl, entry);
+
   const latencyMs = Math.max(0, serverReceivedAt - timestamp);
 
   return NextResponse.json({
     ok: true,
+    persisted,
     serverReceivedAt,
     latencyMs,
     busCode,
@@ -253,15 +334,30 @@ export async function POST(request: NextRequest) {
 /**
  * GET /api/gps/telemetry
  * Trả về danh sách vị trí gần nhất, trạng thái kết nối sống và đánh giá lệch tuyến
- * cho các xe đã gửi gói tin về server (hỗ trợ lọc ?bus=BUS-01).
+ * đồng bộ xuyên Worker isolates từ Firebase RTDB (hỗ trợ lọc ?bus=BUS-01).
  */
 export async function GET(request: NextRequest) {
   const nowMs = Date.now();
   const busParam = request.nextUrl.searchParams.get('bus');
   const filterCode = busParam ? normalizeBusCode(busParam) : null;
 
-  const entries = Array.from(latestByBus.values())
-    .filter((e) => (!filterCode ? true : e.busCode === filterCode))
+  const rtdbUrl = await resolveFirebaseRtdbUrl();
+  const rtdbEntries = await readTelemetryFromRtdb(rtdbUrl, filterCode);
+
+  const mergedMap = new Map<string, StoredBusTelemetry>();
+  for (const e of rtdbEntries ?? []) {
+    mergedMap.set(e.busCode, e);
+  }
+  latestByBus.forEach((localEntry, code) => {
+    if (filterCode && code !== filterCode) return;
+    const existing = mergedMap.get(code);
+    if (!existing || localEntry.serverReceivedAt >= existing.serverReceivedAt) {
+      mergedMap.set(code, localEntry);
+    }
+  });
+
+  const entries = Array.from(mergedMap.values())
+    .sort((a, b) => b.serverReceivedAt - a.serverReceivedAt)
     .map((e) => ({
       ...e,
       connection: evaluateConnectionHealth(e.timestamp, nowMs, e.status),
@@ -274,8 +370,9 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     ok: true,
     serverTime: nowMs,
+    storage: rtdbEntries !== null ? 'firebase_rtdb' : 'worker_memory',
     count: entries.length,
     buses: entries,
-    recentPackets: packets,
+    recentPackets: packets.length > 0 ? packets : entries,
   });
 }
