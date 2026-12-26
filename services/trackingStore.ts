@@ -53,8 +53,10 @@ class TrackingStore {
   private mode: BackendMode = isSupabaseConfigured ? 'supabase' : 'demo_local';
   private lastSupabaseGpsPush = new Map<string, number>();
   private lastFirebaseSyncMs = 0;
+  private lastServerPutMs = 0;
   private lastWrittenRev = '';
   private firebaseReady = false;
+  private serverSnapshotLoaded = false;
 
   public getMode(): BackendMode {
     return this.mode;
@@ -102,25 +104,149 @@ class TrackingStore {
     this.listeners.forEach((fn) => fn(this.snapshot));
   }
 
-  private pushSnapshotToFirebase(immediate: boolean) {
+  private buildSnapshotPayload(): TrackingSnapshot & { _rev: string } {
+    const now = Date.now();
+    const rev = `${now}-${Math.random().toString(36).slice(2, 7)}`;
+    this.lastWrittenRev = rev;
+    return stripUndefinedDeep({
+      ...this.snapshot,
+      _rev: rev,
+    });
+  }
+
+  private async putSnapshotViaApi(
+    payload: TrackingSnapshot & { _rev: string }
+  ): Promise<boolean> {
+    if (typeof window === 'undefined') return false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8500);
+    try {
+      this.lastServerPutMs = Date.now();
+      const res = await fetch('/api/snapshot', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!res.ok) return false;
+      const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+      return Boolean(data?.ok);
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Kéo snapshot nghiệp vụ (xe, tuyến, trạm, học sinh, điểm danh, sự cố) qua Cloudflare Worker /api/snapshot */
+  public async syncFromServerSnapshot(): Promise<boolean> {
+    if (typeof window === 'undefined' || !isFirebaseConfigured || isSupabaseConfigured) {
+      return false;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch('/api/snapshot', {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!res.ok) return false;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        snapshot?: (TrackingSnapshot & { _rev?: string }) | null;
+      };
+      if (!data?.ok) return false;
+      this.serverSnapshotLoaded = true;
+      this.firebaseReady = true;
+      if (data.snapshot) {
+        this.applyRemoteSnapshot(data.snapshot, 'api');
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Ghi chắc chắn snapshot hiện tại lên Firebase RTDB qua Worker API (dùng sau khi duyệt hồ sơ tạo xe/học sinh mới) */
+  public async flushSnapshotToServer(): Promise<boolean> {
+    if (!isFirebaseConfigured || isSupabaseConfigured) return true;
+    const payload = this.buildSnapshotPayload();
     const db = getFirebaseDatabase();
-    if (!db || !this.firebaseReady) return;
+    if (db) {
+      void set(ref(db, 'appState/snapshot'), payload).catch(() => undefined);
+    }
+    const apiOk = await this.putSnapshotViaApi(payload);
+    if (apiOk) return true;
+    if (db) {
+      try {
+        await set(ref(db, 'appState/snapshot'), payload);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  private pushSnapshotToFirebase(immediate: boolean) {
+    const canPush = this.firebaseReady || this.serverSnapshotLoaded;
+    if (!canPush) return;
     const now = Date.now();
     if (!immediate && now - this.lastFirebaseSyncMs < 2500) {
       return;
     }
     this.lastFirebaseSyncMs = now;
-    const rev = `${now}-${Math.random().toString(36).slice(2, 7)}`;
-    this.lastWrittenRev = rev;
-    void set(
-      ref(db, 'appState/snapshot'),
-      stripUndefinedDeep({
-        ...this.snapshot,
-        _rev: rev,
-      })
-    ).catch(() => {
-      // Giữ optimistic state nếu mạng chập chờn
-    });
+    const payload = this.buildSnapshotPayload();
+
+    const db = getFirebaseDatabase();
+    if (db) {
+      void set(ref(db, 'appState/snapshot'), payload).catch(() => {
+        // Giữ optimistic state nếu mạng trực tiếp Firebase chập chờn
+      });
+    }
+
+    // Mọi thao tác nghiệp vụ quan trọng (CRUD, duyệt hồ sơ, bắt đầu/kết thúc chuyến, điểm danh, sự cố)
+    // luôn đẩy song song qua Cloudflare Worker /api/snapshot để không bao giờ bị rơi do nhà mạng chặn Firebase
+    if (immediate) {
+      void this.putSnapshotViaApi(payload);
+    }
+  }
+
+  private applyRemoteSnapshot(
+    val: (TrackingSnapshot & { _rev?: string }) | null,
+    source: 'api' | 'ws'
+  ): boolean {
+    if (!val || !Array.isArray(val.buses) || val.buses.length === 0) {
+      return false;
+    }
+    if (val._rev && val._rev === this.lastWrittenRev) {
+      return true;
+    }
+    // Tránh gói WebSocket cũ đến trễ đè lên thao tác PUT vừa gửi qua Worker API
+    if (source === 'ws' && Date.now() - this.lastServerPutMs < 6000) {
+      return true;
+    }
+    const normalized: TrackingSnapshot = {
+      buses: Array.isArray(val.buses) ? val.buses : this.snapshot.buses,
+      routes: Array.isArray(val.routes) ? val.routes : this.snapshot.routes,
+      stops: Array.isArray(val.stops) ? val.stops : this.snapshot.stops,
+      students: Array.isArray(val.students)
+        ? val.students
+        : this.snapshot.students,
+      attendanceLogs: Array.isArray(val.attendanceLogs)
+        ? val.attendanceLogs
+        : [],
+      incidents: Array.isArray(val.incidents) ? val.incidents : [],
+      lastUpdatedAt: val.lastUpdatedAt ?? new Date().toISOString(),
+    };
+    this.snapshot = normalized;
+    this.saveToLocalStorage();
+    this.listeners.forEach((fn) => fn(this.snapshot));
+    return true;
   }
 
   private saveToLocalStorage() {
@@ -176,8 +302,9 @@ class TrackingStore {
         this.mode = 'demo_local';
       }
     } else if (isFirebaseConfigured) {
-      // 4. Đồng bộ toàn bộ trạng thái nghiệp vụ (xe, tuyến, học sinh, điểm danh, sự cố) qua Firebase RTDB
+      // 4. Đồng bộ trạng thái nghiệp vụ qua Cloudflare Worker /api/snapshot + Firebase RTDB WebSocket
       this.subscribeFirebaseAppState();
+      await this.syncFromServerSnapshot();
     }
 
     this.listeners.forEach((fn) => fn(this.snapshot));
@@ -198,25 +325,7 @@ class TrackingStore {
           this.pushSnapshotToFirebase(true);
           return;
         }
-        if (val._rev && val._rev === this.lastWrittenRev) {
-          return;
-        }
-        const normalized: TrackingSnapshot = {
-          buses: Array.isArray(val.buses) ? val.buses : this.snapshot.buses,
-          routes: Array.isArray(val.routes) ? val.routes : this.snapshot.routes,
-          stops: Array.isArray(val.stops) ? val.stops : this.snapshot.stops,
-          students: Array.isArray(val.students)
-            ? val.students
-            : this.snapshot.students,
-          attendanceLogs: Array.isArray(val.attendanceLogs)
-            ? val.attendanceLogs
-            : [],
-          incidents: Array.isArray(val.incidents) ? val.incidents : [],
-          lastUpdatedAt: val.lastUpdatedAt ?? new Date().toISOString(),
-        };
-        this.snapshot = normalized;
-        this.saveToLocalStorage();
-        this.listeners.forEach((fn) => fn(this.snapshot));
+        this.applyRemoteSnapshot(val, 'ws');
       },
       () => {
         this.firebaseReady = false;

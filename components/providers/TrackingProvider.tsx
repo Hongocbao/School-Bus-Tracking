@@ -707,27 +707,39 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
                 attendanceStatus: 'waiting',
                 notes: prof.notes || `Địa chỉ đón: ${prof.address}`,
               });
-              studentIds = [createdStudent.id];
+                studentIds = [createdStudent.id];
+              }
             }
+
+            await trackingStore.flushSnapshotToServer();
+
+            const approved = await accountService.approveAccount({
+              id: acc.id,
+              reviewedBy,
+              studentIds,
+              routeIdOverride: chosenRouteId,
+              stopIdOverride: chosenStopId,
+            });
+
+            if (!approved) {
+              pushToast({
+                type: 'error',
+                title: 'Chưa đồng bộ được phê duyệt lên máy chủ',
+                description:
+                  'Không kết nối được cơ sở dữ liệu Firebase. Vui lòng bấm Phê duyệt lại.',
+              });
+              return false;
+            }
+
+            pushToast({
+              type: 'success',
+              title: `Đã phê duyệt Phụ huynh ${acc.displayName}`,
+              description: prof
+                ? `Đã liên kết hồ sơ bé ${prof.studentFullName} (${prof.studentGrade}) vào tuyến xe. Phụ huynh có thể đăng nhập bằng ${acc.email} hoặc ${acc.phone}.`
+                : 'Tài khoản phụ huynh đã được kích hoạt trên máy chủ.',
+            });
+            return true;
           }
-
-          await accountService.approveAccount({
-            id: acc.id,
-            reviewedBy,
-            studentIds,
-            routeIdOverride: chosenRouteId,
-            stopIdOverride: chosenStopId,
-          });
-
-          pushToast({
-            type: 'success',
-            title: `Đã phê duyệt Phụ huynh ${acc.displayName}`,
-            description: prof
-              ? `Đã liên kết hồ sơ bé ${prof.studentFullName} (${prof.studentGrade}) vào tuyến xe.`
-              : 'Tài khoản phụ huynh đã có thể đăng nhập hệ thống.',
-          });
-          return true;
-        }
 
         // Phê duyệt Tài xế & phân công xe buýt
         const snap = trackingStore.getSnapshot();
@@ -787,18 +799,30 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           assignedPlate = snap.buses[0].plateNumber;
         }
 
-        await accountService.approveAccount({
+        await trackingStore.flushSnapshotToServer();
+
+        const approved = await accountService.approveAccount({
           id: acc.id,
           reviewedBy,
           busId: targetBusId,
         });
 
+        if (!approved) {
+          pushToast({
+            type: 'error',
+            title: 'Chưa đồng bộ được phê duyệt Tài xế lên máy chủ',
+            description:
+              'Không kết nối được cơ sở dữ liệu Firebase. Vui lòng bấm Phê duyệt lại.',
+          });
+          return false;
+        }
+
         pushToast({
           type: 'success',
           title: `Đã phê duyệt Tài xế ${acc.displayName}`,
           description: assignedPlate
-            ? `Đã phân công xe ${assignedPlate} cho tài xế. Tài xế có thể đăng nhập /driver ngay.`
-            : 'Tài khoản tài xế đã được kích hoạt.',
+            ? `Đã phân công xe ${assignedPlate} cho tài xế. Tài xế có thể đăng nhập /driver ngay bằng ${acc.email} hoặc ${acc.phone}.`
+            : 'Tài khoản tài xế đã được kích hoạt trên máy chủ.',
         });
         return true;
       },
@@ -813,6 +837,12 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
             type: 'warning',
             title: `Đã từ chối hồ sơ ${res.displayName}`,
             description: res.rejectionReason ?? undefined,
+          });
+        } else {
+          pushToast({
+            type: 'error',
+            title: 'Chưa lưu được trạng thái từ chối lên máy chủ',
+            description: 'Vui lòng kiểm tra kết nối và thử lại.',
           });
         }
       },
@@ -829,6 +859,12 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
               status === 'suspended'
                 ? `Đã tạm khóa tài khoản ${res.displayName}`
                 : `Đã kích hoạt lại tài khoản ${res.displayName}`,
+          });
+        } else {
+          pushToast({
+            type: 'error',
+            title: 'Chưa cập nhật được trạng thái tài khoản trên máy chủ',
+            description: 'Vui lòng thử lại.',
           });
         }
       },

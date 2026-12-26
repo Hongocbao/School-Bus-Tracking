@@ -16,7 +16,7 @@ import {
   getRoleHomePath,
   ROLE_META,
 } from '@/lib/authAccounts';
-import { accountService } from '@/services';
+import { accountService, trackingStore } from '@/services';
 import { UserRole } from '@/types';
 import { useTracking } from '@/hooks/useTracking';
 
@@ -141,6 +141,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           };
         }
         const reg = regResult.account;
+        // Kéo ngay snapshot mới nhất từ /api/snapshot để Xe buýt / Học sinh vừa được Admin tạo khi duyệt hiện ngay lập tức
+        await trackingStore.syncFromServerSnapshot();
         const next: AuthSession = {
           username: reg.username,
           email: reg.email,

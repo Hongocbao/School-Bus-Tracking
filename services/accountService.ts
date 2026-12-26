@@ -20,6 +20,7 @@ const ACCOUNTS_DELETED_KEY = 'school_bus_deleted_accounts_v1';
 const ACCOUNTS_CHANNEL = 'school_bus_registered_accounts_channel_v1';
 
 const SEED_ACCOUNT_IDS = new Set(['reg-parent-seed-01', 'reg-driver-seed-01']);
+const SERVER_WRITE_GUARD_MS = 20_000;
 
 type AccountsListener = (accounts: RegisteredAccount[]) => void;
 
@@ -98,6 +99,14 @@ function makeUsernameFromEmail(email: string): string {
   return local.replace(/[^a-z0-9._-]/g, '').slice(0, 24) || 'user';
 }
 
+function normalizeVnPhoneDigits(raw: string): string {
+  const digits = (raw ?? '').replace(/\D/g, '');
+  if (digits.startsWith('84') && digits.length >= 10 && digits.length <= 12) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
 function normalizeRemoteAccount(raw: RegisteredAccount): RegisteredAccount {
   return {
     ...raw,
@@ -113,6 +122,33 @@ function normalizeRemoteAccount(raw: RegisteredAccount): RegisteredAccount {
   };
 }
 
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 8000
+): Promise<{ ok: boolean; status: number; data: T | null }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      ...init,
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    let data: T | null = null;
+    try {
+      data = (await res.json()) as T;
+    } catch {
+      data = null;
+    }
+    return { ok: res.ok, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 class AccountService {
   private accounts: RegisteredAccount[] = createSeedRegisteredAccounts();
   private deletedIds = new Set<string>();
@@ -120,7 +156,12 @@ class AccountService {
   private channel: BroadcastChannel | null = null;
   private initialized = false;
   private firebaseSubscribed = false;
-  private remoteFetchInFlight: Promise<void> | null = null;
+  private remoteFetchInFlight: Promise<boolean> | null = null;
+  /** Bảo vệ các thay đổi vừa xác nhận trên server khỏi bị snapshot Firebase SDK cũ ghi đè */
+  private recentServerWrites = new Map<
+    string,
+    { account: RegisteredAccount | null; at: number }
+  >();
 
   private ensureInitialized() {
     if (this.initialized || typeof window === 'undefined') return;
@@ -170,22 +211,50 @@ class AccountService {
     }
   }
 
-  private applyRemoteSnapshot(val: Record<string, RegisteredAccount> | null) {
-    if (!val || typeof val !== 'object') return;
-    const remote = Object.values(val)
-      .filter((a) => Boolean(a?.id) && Boolean(a?.email))
-      .map(normalizeRemoteAccount)
-      .filter((a) => !this.deletedIds.has(a.id));
+  private recordServerWrite(id: string, account: RegisteredAccount | null) {
+    this.recentServerWrites.set(id, { account, at: Date.now() });
+  }
+
+  private applyRemoteList(list: RegisteredAccount[], authoritativeFromApi = false) {
+    const now = Date.now();
+    // Dọn các bản ghi bảo vệ đã hết hạn
+    for (const [id, entry] of this.recentServerWrites.entries()) {
+      if (now - entry.at > SERVER_WRITE_GUARD_MS) {
+        this.recentServerWrites.delete(id);
+      }
+    }
+
+    const remoteMap = new Map<string, RegisteredAccount>();
+    for (const item of list) {
+      if (!item?.id || !item?.email) continue;
+      if (this.deletedIds.has(item.id)) continue;
+      remoteMap.set(item.id, normalizeRemoteAccount(item));
+    }
+
+    // Nếu dữ liệu đến từ Firebase SDK onValue (có thể trễ hơn Worker API), giữ bản vừa xác nhận trên server
+    if (!authoritativeFromApi) {
+      for (const [id, entry] of this.recentServerWrites.entries()) {
+        if (entry.account === null) {
+          remoteMap.delete(id);
+        } else {
+          remoteMap.set(id, entry.account);
+        }
+      }
+    }
 
     // Giữ lại các hồ sơ mẫu demo chưa bị xóa (ưu tiên bản đã duyệt/sửa trên Firebase nếu có)
-    const localSeeds = this.accounts.filter(
+    const localSeeds = createSeedRegisteredAccounts().filter(
       (a) => SEED_ACCOUNT_IDS.has(a.id) && !this.deletedIds.has(a.id)
     );
 
-    // Dữ liệu từ Firebase RTDB luôn là nguồn chuẩn (authoritative) cho mọi tài khoản thật
-    this.accounts = mergeAccounts(remote, localSeeds);
+    this.accounts = mergeAccounts(Array.from(remoteMap.values()), localSeeds);
     this.persistLocal();
     this.notify();
+  }
+
+  private applyRemoteSnapshot(val: Record<string, RegisteredAccount> | null) {
+    if (!val || typeof val !== 'object') return;
+    this.applyRemoteList(Object.values(val), false);
   }
 
   private subscribeFirebase() {
@@ -200,55 +269,56 @@ class AccountService {
         this.applyRemoteSnapshot(val);
       },
       () => {
-        // Giữ dữ liệu local nếu Firebase tạm ngắt
+        // Giữ dữ liệu đã đồng bộ qua Worker API nếu kết nối trực tiếp tới Firebase bị nhà mạng chặn
       }
     );
   }
 
   /**
-   * Chủ động tải mới nhất danh sách tài khoản từ Firebase RTDB (SDK + REST fallback).
-   * Đảm bảo trên điện thoại / trình duyệt mới mở lần đầu, người dùng vừa được Admin duyệt
-   * có thể đăng nhập thành công ngay ở lần bấm đầu tiên!
+   * Kéo danh sách tài khoản mới nhất qua Cloudflare Worker (/api/accounts → Firebase RTDB Singapore),
+   * giúp vượt qua tình trạng nhà mạng Việt Nam bóp/timeout kết nối trực tiếp tới firebasedatabase.app.
    */
-  public async syncFromFirebaseOnce(): Promise<void> {
+  public async syncFromFirebaseOnce(): Promise<boolean> {
     this.ensureInitialized();
-    if (!isFirebaseConfigured) return;
+    if (!isFirebaseConfigured) return true;
     if (this.remoteFetchInFlight) return this.remoteFetchInFlight;
 
     this.remoteFetchInFlight = (async () => {
-      // Ưu tiên REST GET trực tiếp để không bị treo chờ WebSocket cold-start trên mobile 3G/4G
-      if (firebaseDatabaseUrl) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 4500);
-        try {
-          const res = await fetch(`${firebaseDatabaseUrl}/userAccounts.json`, {
-            cache: 'no-store',
-            signal: controller.signal,
-          });
-          if (res.ok) {
-            const val = (await res.json()) as Record<
-              string,
-              RegisteredAccount
-            > | null;
-            this.applyRemoteSnapshot(val);
-            return;
-          }
-        } catch {
-          // Chuyển sang Firebase SDK get() bên dưới
-        } finally {
-          clearTimeout(timer);
+      // 1. Ưu tiên tuyệt đối: Same-origin Cloudflare Worker API (/api/accounts)
+      if (typeof window !== 'undefined') {
+        const apiRes = await fetchJsonWithTimeout<{
+          ok: boolean;
+          accounts?: RegisteredAccount[];
+        }>('/api/accounts', { method: 'GET' }, 8000);
+        if (apiRes.ok && apiRes.data?.ok && Array.isArray(apiRes.data.accounts)) {
+          this.applyRemoteList(apiRes.data.accounts, true);
+          return true;
         }
       }
 
+      // 2. Fallback: Firebase REST trực tiếp
+      if (firebaseDatabaseUrl) {
+        const res = await fetchJsonWithTimeout<Record<
+          string,
+          RegisteredAccount
+        > | null>(`${firebaseDatabaseUrl}/userAccounts.json`, { method: 'GET' }, 4500);
+        if (res.ok) {
+          this.applyRemoteSnapshot(res.data);
+          return true;
+        }
+      }
+
+      // 3. Fallback cuối: Firebase SDK get()
       const db = getFirebaseDatabase();
-      if (!db) return;
+      if (!db) return false;
       try {
         const snap = await get(ref(db, 'userAccounts'));
         this.applyRemoteSnapshot(
           snap.val() as Record<string, RegisteredAccount> | null
         );
+        return true;
       } catch {
-        // Giữ cache local nếu đang offline hoàn toàn
+        return false;
       }
     })().finally(() => {
       this.remoteFetchInFlight = null;
@@ -302,35 +372,32 @@ class AccountService {
     };
   }
 
-  private async syncAccountToFirebase(
+  private async syncAccountDirectFirebase(
     account: RegisteredAccount
   ): Promise<boolean> {
     if (!isFirebaseConfigured) return true;
     const sanitized = stripUndefinedDeep(account);
+
+    if (firebaseDatabaseUrl) {
+      const rest = await fetchJsonWithTimeout<unknown>(
+        `${firebaseDatabaseUrl}/userAccounts/${encodeURIComponent(
+          sanitized.id
+        )}.json`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(sanitized),
+        },
+        4500
+      );
+      if (rest.ok) return true;
+    }
 
     const db = getFirebaseDatabase();
     if (db) {
       try {
         await set(ref(db, `userAccounts/${sanitized.id}`), sanitized);
         return true;
-      } catch {
-        // Fallback sang REST PUT để đảm bảo không bao giờ mất cập nhật duyệt tài khoản
-      }
-    }
-
-    if (firebaseDatabaseUrl) {
-      try {
-        const res = await fetch(
-          `${firebaseDatabaseUrl}/userAccounts/${encodeURIComponent(
-            sanitized.id
-          )}.json`,
-          {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(sanitized),
-          }
-        );
-        return res.ok;
       } catch {
         return false;
       }
@@ -339,7 +406,7 @@ class AccountService {
     return false;
   }
 
-  /** Đăng ký tài khoản Phụ huynh hoặc Tài xế (luôn vào trạng thái Chờ Admin duyệt) */
+  /** Đăng ký tài khoản Phụ huynh hoặc Tài xế (lưu trực tiếp qua /api/accounts → Firebase RTDB) */
   public async registerAccount(input: {
     role: 'parent' | 'driver';
     displayName: string;
@@ -350,40 +417,21 @@ class AccountService {
     driverProfile?: DriverRegistrationProfile;
   }): Promise<{ ok: boolean; account?: RegisteredAccount; error?: string }> {
     this.ensureInitialized();
-    await this.syncFromFirebaseOnce();
 
     const cleanEmail = input.email.trim().toLowerCase();
     const cleanPhone = input.phone.replace(/\s+/g, '');
 
-    const existsInDemo = DEMO_ACCOUNTS.some(
-      (a) => a.email.toLowerCase() === cleanEmail
-    );
-    const existsInReg = this.accounts.some(
-      (a) => a.email.toLowerCase() === cleanEmail
-    );
-    if (existsInDemo || existsInReg) {
+    if (DEMO_ACCOUNTS.some((a) => a.email.toLowerCase() === cleanEmail)) {
       return {
         ok: false,
         error:
-          'Email này đã được đăng ký trong hệ thống. Vui lòng dùng email khác hoặc đăng nhập.',
+          'Email này thuộc tài khoản demo của hệ thống. Vui lòng dùng email cá nhân của bạn.',
       };
-    }
-
-    const baseUsername = makeUsernameFromEmail(cleanEmail);
-    const takenUsernames = new Set([
-      ...DEMO_ACCOUNTS.map((a) => a.username.toLowerCase()),
-      ...this.accounts.map((a) => a.username.toLowerCase()),
-    ]);
-    let username = baseUsername;
-    let suffix = 2;
-    while (takenUsernames.has(username)) {
-      username = `${baseUsername}${suffix}`;
-      suffix += 1;
     }
 
     const record: RegisteredAccount = stripUndefinedDeep({
       id: generateId(`reg-${input.role}`),
-      username,
+      username: makeUsernameFromEmail(cleanEmail),
       email: cleanEmail,
       password: input.password.trim(),
       displayName: input.displayName.trim(),
@@ -398,23 +446,71 @@ class AccountService {
       ...(input.driverProfile ? { driverProfile: input.driverProfile } : {}),
     });
 
+    // 1. Gửi qua Cloudflare Worker API (/api/accounts) để đảm bảo 100% lưu tới Firebase RTDB
+    if (typeof window !== 'undefined' && isFirebaseConfigured) {
+      const apiRes = await fetchJsonWithTimeout<{
+        ok: boolean;
+        account?: RegisteredAccount;
+        error?: string;
+      }>(
+        '/api/accounts',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'register', account: record }),
+        },
+        9000
+      );
+
+      if (apiRes.data && apiRes.data.ok && apiRes.data.account) {
+        const saved = normalizeRemoteAccount(apiRes.data.account);
+        this.recordServerWrite(saved.id, saved);
+        this.accounts = mergeAccounts([saved], this.accounts);
+        this.persistLocal();
+        this.notify();
+        this.broadcast();
+        return { ok: true, account: saved };
+      }
+
+      // Nếu máy chủ từ chối nghiệp vụ (VD: 409 trùng email hoặc 400 thiếu dữ liệu), báo thẳng người dùng
+      if (apiRes.status === 409 || apiRes.status === 400) {
+        return {
+          ok: false,
+          error:
+            apiRes.data?.error ??
+            'Email này đã được đăng ký trong hệ thống. Vui lòng dùng email khác.',
+        };
+      }
+
+      // Fallback trực tiếp sang Firebase nếu Worker tạm lỗi
+      const directSaved = await this.syncAccountDirectFirebase(record);
+      if (!directSaved) {
+        return {
+          ok: false,
+          error:
+            apiRes.data?.error ??
+            'Chưa gửi được hồ sơ lên máy chủ Firebase (lỗi kết nối mạng). Vui lòng bấm Gửi lại.',
+        };
+      }
+    }
+
+    // Chế độ demo local hoặc direct Firebase fallback thành công
+    this.recordServerWrite(record.id, record);
     this.accounts = mergeAccounts([record], this.accounts);
     this.persistLocal();
     this.notify();
     this.broadcast();
-    await this.syncAccountToFirebase(record);
-
     return { ok: true, account: record };
   }
 
-  /** Xác thực tài khoản đã đăng ký (đồng bộ từ cache hiện tại) */
+  /** Xác thực tài khoản đã đăng ký từ cache hiện tại */
   public authenticateRegisteredAccount(
     identifier: string,
     password: string
   ): { account?: RegisteredAccount; error?: string; matched?: boolean } {
     this.ensureInitialized();
     const cleanId = identifier.trim().toLowerCase();
-    const cleanDigits = cleanId.replace(/\D/g, '');
+    const cleanDigits = normalizeVnPhoneDigits(cleanId);
     const cleanPass = password.trim();
 
     if (!cleanId) return { matched: false };
@@ -422,8 +518,7 @@ class AccountService {
     const found = this.accounts.find((a) => {
       if (a.email.toLowerCase() === cleanId) return true;
       if (a.username.toLowerCase() === cleanId) return true;
-      const accDigits = a.phone.replace(/\D/g, '');
-      // Chỉ so khớp SĐT khi người dùng nhập chuỗi số đủ dài (>= 8 số) và không phải email
+      const accDigits = normalizeVnPhoneDigits(a.phone);
       if (
         !cleanId.includes('@') &&
         cleanDigits.length >= 8 &&
@@ -473,18 +568,78 @@ class AccountService {
   }
 
   /**
-   * Xác thực bất đồng bộ: luôn kéo trạng thái duyệt mới nhất từ Firebase RTDB trước khi quyết định,
-   * đảm bảo người dùng đăng nhập được ngay trên máy khác ngay sau khi Admin vừa bấm Duyệt.
+   * Xác thực bất đồng bộ trực tiếp qua Cloudflare Worker (/api/accounts action=login),
+   * đảm bảo đọc đúng trạng thái đã duyệt mới nhất trên Firebase RTDB trên mọi thiết bị & mọi nhà mạng!
    */
   public async authenticateRegisteredAccountAsync(
     identifier: string,
     password: string
   ): Promise<{ account?: RegisteredAccount; error?: string; matched?: boolean }> {
+    this.ensureInitialized();
+
+    if (typeof window !== 'undefined' && isFirebaseConfigured) {
+      const apiRes = await fetchJsonWithTimeout<{
+        ok: boolean;
+        matched?: boolean;
+        account?: RegisteredAccount;
+        error?: string;
+      }>(
+        '/api/accounts',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'login',
+            identifier: identifier.trim(),
+            password: password.trim(),
+          }),
+        },
+        9000
+      );
+
+      if (apiRes.ok && apiRes.data?.ok) {
+        if (apiRes.data.matched) {
+          if (apiRes.data.account) {
+            const fresh = normalizeRemoteAccount(apiRes.data.account);
+            this.recordServerWrite(fresh.id, fresh);
+            this.accounts = mergeAccounts([fresh], this.accounts);
+            this.persistLocal();
+            this.notify();
+            return { matched: true, account: fresh };
+          }
+          return {
+            matched: true,
+            error: apiRes.data.error ?? 'Đăng nhập không thành công.',
+          };
+        }
+
+        // Không có trong Firebase RTDB → chỉ kiểm tra thêm các hồ sơ mẫu seed chưa duyệt (phuhuynh02/taixe04)
+        const seedCheck = this.authenticateRegisteredAccount(
+          identifier,
+          password
+        );
+        if (
+          seedCheck.matched &&
+          seedCheck.error &&
+          this.accounts.some(
+            (a) =>
+              SEED_ACCOUNT_IDS.has(a.id) &&
+              (a.email.toLowerCase() === identifier.trim().toLowerCase() ||
+                a.username.toLowerCase() === identifier.trim().toLowerCase())
+          )
+        ) {
+          return seedCheck;
+        }
+        return { matched: false };
+      }
+    }
+
+    // Fallback khi offline hoặc môi trường không có API route
     await this.syncFromFirebaseOnce();
     return this.authenticateRegisteredAccount(identifier, password);
   }
 
-  /** Admin phê duyệt hồ sơ đăng ký và gắn xe / hồ sơ học sinh */
+  /** Admin phê duyệt hồ sơ đăng ký và gắn xe / hồ sơ học sinh — đồng bộ thật qua /api/accounts */
   public async approveAccount(params: {
     id: string;
     reviewedBy: string;
@@ -497,10 +652,46 @@ class AccountService {
     const existing = this.accounts.find((a) => a.id === params.id);
     if (!existing) return null;
 
+    if (typeof window !== 'undefined' && isFirebaseConfigured) {
+      const apiRes = await fetchJsonWithTimeout<{
+        ok: boolean;
+        account?: RegisteredAccount;
+        error?: string;
+      }>(
+        '/api/accounts',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'approve',
+            id: params.id,
+            reviewedBy: params.reviewedBy,
+            busId: params.busId,
+            studentIds: params.studentIds,
+            routeIdOverride: params.routeIdOverride,
+            stopIdOverride: params.stopIdOverride,
+            // Đính kèm bản local để kể cả duyệt hồ sơ mẫu (phuhuynh02/taixe04) cũng được ghi hẳn lên Firebase RTDB
+            fallbackAccount: existing,
+          }),
+        },
+        9000
+      );
+
+      if (apiRes.ok && apiRes.data?.ok && apiRes.data.account) {
+        const updated = normalizeRemoteAccount(apiRes.data.account);
+        this.recordServerWrite(updated.id, updated);
+        this.accounts = mergeAccounts([updated], this.accounts);
+        this.persistLocal();
+        this.notify();
+        this.broadcast();
+        return updated;
+      }
+    }
+
+    // Fallback trực tiếp sang Firebase nếu Worker tạm không phản hồi
     const nextBusId = params.busId ?? existing.busId;
     const nextStudentIds = params.studentIds ?? existing.studentIds;
-
-    const updated: RegisteredAccount = stripUndefinedDeep({
+    const fallbackUpdated: RegisteredAccount = stripUndefinedDeep({
       ...existing,
       status: 'approved',
       reviewedAt: new Date().toISOString(),
@@ -524,12 +715,21 @@ class AccountService {
         : {}),
     });
 
-    this.accounts = this.accounts.map((a) => (a.id === params.id ? updated : a));
+    if (isFirebaseConfigured) {
+      const savedDirect = await this.syncAccountDirectFirebase(fallbackUpdated);
+      if (!savedDirect) {
+        return null;
+      }
+    }
+
+    this.recordServerWrite(fallbackUpdated.id, fallbackUpdated);
+    this.accounts = this.accounts.map((a) =>
+      a.id === params.id ? fallbackUpdated : a
+    );
     this.persistLocal();
     this.notify();
     this.broadcast();
-    await this.syncAccountToFirebase(updated);
-    return updated;
+    return fallbackUpdated;
   }
 
   /** Admin từ chối hồ sơ kèm lý do rõ ràng */
@@ -542,6 +742,36 @@ class AccountService {
     const existing = this.accounts.find((a) => a.id === id);
     if (!existing) return null;
 
+    if (typeof window !== 'undefined' && isFirebaseConfigured) {
+      const apiRes = await fetchJsonWithTimeout<{
+        ok: boolean;
+        account?: RegisteredAccount;
+      }>(
+        '/api/accounts',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'reject',
+            id,
+            reason,
+            reviewedBy,
+            fallbackAccount: existing,
+          }),
+        },
+        9000
+      );
+      if (apiRes.ok && apiRes.data?.ok && apiRes.data.account) {
+        const updated = normalizeRemoteAccount(apiRes.data.account);
+        this.recordServerWrite(updated.id, updated);
+        this.accounts = mergeAccounts([updated], this.accounts);
+        this.persistLocal();
+        this.notify();
+        this.broadcast();
+        return updated;
+      }
+    }
+
     const updated: RegisteredAccount = stripUndefinedDeep({
       ...existing,
       status: 'rejected',
@@ -551,11 +781,16 @@ class AccountService {
         reason.trim() || 'Hồ sơ chưa đáp ứng đầy đủ yêu cầu xác minh.',
     });
 
+    if (isFirebaseConfigured) {
+      const savedDirect = await this.syncAccountDirectFirebase(updated);
+      if (!savedDirect) return null;
+    }
+
+    this.recordServerWrite(updated.id, updated);
     this.accounts = this.accounts.map((a) => (a.id === id ? updated : a));
     this.persistLocal();
     this.notify();
     this.broadcast();
-    await this.syncAccountToFirebase(updated);
     return updated;
   }
 
@@ -569,6 +804,36 @@ class AccountService {
     const existing = this.accounts.find((a) => a.id === id);
     if (!existing) return null;
 
+    if (typeof window !== 'undefined' && isFirebaseConfigured) {
+      const apiRes = await fetchJsonWithTimeout<{
+        ok: boolean;
+        account?: RegisteredAccount;
+      }>(
+        '/api/accounts',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'status',
+            id,
+            status,
+            reviewedBy,
+            fallbackAccount: existing,
+          }),
+        },
+        9000
+      );
+      if (apiRes.ok && apiRes.data?.ok && apiRes.data.account) {
+        const updated = normalizeRemoteAccount(apiRes.data.account);
+        this.recordServerWrite(updated.id, updated);
+        this.accounts = mergeAccounts([updated], this.accounts);
+        this.persistLocal();
+        this.notify();
+        this.broadcast();
+        return updated;
+      }
+    }
+
     const updated: RegisteredAccount = stripUndefinedDeep({
       ...existing,
       status,
@@ -576,21 +841,40 @@ class AccountService {
       reviewedBy,
     });
 
+    if (isFirebaseConfigured) {
+      const savedDirect = await this.syncAccountDirectFirebase(updated);
+      if (!savedDirect) return null;
+    }
+
+    this.recordServerWrite(updated.id, updated);
     this.accounts = this.accounts.map((a) => (a.id === id ? updated : a));
     this.persistLocal();
     this.notify();
     this.broadcast();
-    await this.syncAccountToFirebase(updated);
     return updated;
   }
 
   public async deleteAccount(id: string): Promise<void> {
     this.ensureInitialized();
     this.deletedIds.add(id);
+    this.recordServerWrite(id, null);
     this.accounts = this.accounts.filter((a) => a.id !== id);
     this.persistLocal();
     this.notify();
     this.broadcast();
+
+    if (typeof window !== 'undefined' && isFirebaseConfigured) {
+      const apiRes = await fetchJsonWithTimeout<{ ok: boolean }>(
+        '/api/accounts',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', id }),
+        },
+        8000
+      );
+      if (apiRes.ok && apiRes.data?.ok) return;
+    }
 
     const db = getFirebaseDatabase();
     if (db) {

@@ -110,11 +110,24 @@ export function LoginPortal() {
     }
   }, [authReady, session, router]);
 
+  const isCurrentIdentifierDemo = (val: string) => {
+    const clean = val.trim().toLowerCase();
+    if (!clean) return true;
+    return DEMO_ACCOUNTS.some(
+      (a) =>
+        a.email.toLowerCase() === clean || a.username.toLowerCase() === clean
+    );
+  };
+
   const handleSelectRoleTab = (role: UserRole) => {
     setSelectedRole(role);
-    const demo = findDemoAccountByRole(role);
-    setIdentifier(demo.email);
-    setPassword(demo.password);
+    // Chỉ điền sẵn tài khoản demo khi ô nhập đang trống hoặc đang là tài khoản demo khác.
+    // Tuyệt đối KHÔNG xóa email/SĐT & mật khẩu mà người dùng đăng ký thật vừa gõ!
+    if (isCurrentIdentifierDemo(identifier)) {
+      const demo = findDemoAccountByRole(role);
+      setIdentifier(demo.email);
+      setPassword(demo.password);
+    }
     setFormError(null);
   };
 
@@ -287,7 +300,10 @@ export function LoginPortal() {
                   initialRouteId={queryRouteId}
                   initialStopId={queryStopId}
                   initialAddress={queryAddress}
-                  onBackToLogin={(prefillEmail) => {
+                  onBackToLogin={(prefillEmail, registeredRole) => {
+                    if (registeredRole) {
+                      setSelectedRole(registeredRole);
+                    }
                     setAuthMode('login');
                     if (prefillEmail) {
                       setIdentifier(prefillEmail);
@@ -434,7 +450,9 @@ export function LoginPortal() {
                     <span>
                       {loggingIn
                         ? 'Đang xác thực tài khoản...'
-                        : `Đăng nhập vào trang ${activeMeta.label}`}
+                        : isCurrentIdentifierDemo(identifier)
+                          ? `Đăng nhập vào trang ${activeMeta.label}`
+                          : 'Đăng nhập tài khoản của bạn'}
                     </span>
                     <ArrowRight className="h-4 w-4 text-amber-400" />
                   </button>

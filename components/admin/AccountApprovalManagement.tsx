@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BadgeCheck,
   Bus,
@@ -12,6 +12,7 @@ import {
   Mail,
   MapPin,
   Phone,
+  RefreshCw,
   Search,
   Trash2,
   Unlock,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
+import { accountService, trackingStore } from '@/services';
 import { AccountApprovalStatus, RegisteredAccount } from '@/types';
 import { cn, formatPhone, formatRelativeMinutes } from '@/lib/utils';
 import { Modal } from '@/components/ui/Modal';
@@ -58,7 +60,41 @@ export function AccountApprovalManagement() {
     rejectRegisteredAccount,
     setRegisteredAccountStatus,
     deleteRegisteredAccount,
+    pushToast,
   } = useTracking();
+
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Luôn kéo danh sách hồ sơ mới nhất từ máy chủ ngay khi mở mục Duyệt hồ sơ ĐK
+  useEffect(() => {
+    void accountService.syncFromFirebaseOnce();
+  }, []);
+
+  const handleRefreshAccounts = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const [accOk] = await Promise.all([
+        accountService.syncFromFirebaseOnce(),
+        trackingStore.syncFromServerSnapshot(),
+      ]);
+      pushToast(
+        accOk
+          ? {
+              type: 'success',
+              title: 'Đã cập nhật danh sách hồ sơ mới nhất',
+              description: `Đang hiển thị ${accountService.getAccounts().length} hồ sơ từ máy chủ.`,
+            }
+          : {
+              type: 'warning',
+              title: 'Không thể kết nối máy chủ hồ sơ',
+              description: 'Đang hiển thị dữ liệu đã lưu gần nhất. Vui lòng thử lại.',
+            }
+      );
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const [statusFilter, setStatusFilter] = useState<'all' | AccountApprovalStatus>(
     'all'
@@ -189,15 +225,29 @@ export function AccountApprovalManagement() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">
-          Duyệt hồ sơ đăng ký &amp; Quản lý tài khoản
-        </h2>
-        <p className="text-sm text-slate-500">
-          Xác minh hồ sơ Phụ huynh (tự động tạo hồ sơ học sinh &amp; gán trạm
-          đón) và hồ sơ Tài xế (kiểm tra CCCD/GPLX &amp; phân công xe buýt)
-          trước khi cấp quyền đăng nhập.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">
+            Duyệt hồ sơ đăng ký &amp; Quản lý tài khoản
+          </h2>
+          <p className="text-sm text-slate-500">
+            Xác minh hồ sơ Phụ huynh (tự động tạo hồ sơ học sinh &amp; gán trạm
+            đón) và hồ sơ Tài xế (kiểm tra CCCD/GPLX &amp; phân công xe buýt)
+            trước khi cấp quyền đăng nhập.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={refreshing}
+          onClick={() => void handleRefreshAccounts()}
+          className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-800 shadow-2xs transition hover:border-amber-400 hover:bg-amber-50/60 disabled:opacity-60"
+        >
+          <RefreshCw
+            className={cn('h-3.5 w-3.5 text-amber-600', refreshing && 'animate-spin')}
+          />
+          <span>{refreshing ? 'Đang tải...' : 'Làm mới hồ sơ'}</span>
+        </button>
       </div>
 
       {/* KPI Cards */}
@@ -736,13 +786,15 @@ export function AccountApprovalManagement() {
                 )}
 
                 {acc.status === 'approved' && acc.reviewedAt && (
-                  <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
-                    <span className="flex items-center gap-1 text-emerald-700 font-semibold">
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
+                    <span className="flex items-center gap-1 font-semibold text-emerald-700">
                       <UserCheck className="h-3.5 w-3.5" />
                       Đã duyệt bởi {acc.reviewedBy ?? 'Admin'} (
                       {formatRelativeMinutes(acc.reviewedAt)})
                     </span>
-                    <span className="font-mono">TK: {acc.username}</span>
+                    <span className="rounded-lg bg-emerald-50 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-800 ring-1 ring-emerald-200/70">
+                      Đăng nhập: {acc.email} • SĐT: {formatPhone(acc.phone)}
+                    </span>
                   </div>
                 )}
               </div>

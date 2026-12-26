@@ -958,16 +958,25 @@ export function RouteStopManagement() {
         });
 
         if (selectedRegDriverId) {
-          await accountService.approveAccount({
+          const approved = await accountService.approveAccount({
             id: selectedRegDriverId,
             reviewedBy: session?.displayName ?? 'Quản trị viên',
             busId: createdBus.id,
           });
-          pushToast({
-            type: 'success',
-            title: `Đã duyệt & gắn Tài xế ${createdBus.driverName}`,
-            description: `Mã phát GPS live: ${toLiveBusCode(createdBus.id)}. Tài xế có thể đăng nhập /driver chạy thực tế ngay!`,
-          });
+          pushToast(
+            approved
+              ? {
+                  type: 'success',
+                  title: `Đã duyệt & gắn Tài xế ${createdBus.driverName}`,
+                  description: `Mã phát GPS live: ${toLiveBusCode(createdBus.id)}. Tài xế có thể đăng nhập /driver chạy thực tế ngay!`,
+                }
+              : {
+                  type: 'error',
+                  title: 'Đã tạo xe nhưng chưa đồng bộ duyệt tài khoản Tài xế',
+                  description:
+                    'Vui lòng vào mục Duyệt hồ sơ ĐK và bấm Phê duyệt lại cho tài xế.',
+                }
+          );
         }
       }
 
@@ -1040,16 +1049,25 @@ export function RouteStopManagement() {
           status: 'idle',
         });
         if (assignRegDriverId) {
-          await accountService.approveAccount({
+          const approved = await accountService.approveAccount({
             id: assignRegDriverId,
             reviewedBy: session?.displayName ?? 'Quản trị viên',
             busId: createdBus.id,
           });
-          pushToast({
-            type: 'success',
-            title: `Đã duyệt & phân công TX. ${createdBus.driverName}`,
-            description: `Xe ${createdBus.plateNumber} (${toLiveBusCode(createdBus.id)}) đã gắn vào tuyến ${selectedRoute.code}.`,
-          });
+          pushToast(
+            approved
+              ? {
+                  type: 'success',
+                  title: `Đã duyệt & phân công TX. ${createdBus.driverName}`,
+                  description: `Xe ${createdBus.plateNumber} (${toLiveBusCode(createdBus.id)}) đã gắn vào tuyến ${selectedRoute.code}.`,
+                }
+              : {
+                  type: 'error',
+                  title: 'Đã tạo xe nhưng chưa đồng bộ duyệt tài khoản Tài xế',
+                  description:
+                    'Vui lòng vào mục Duyệt hồ sơ ĐK và bấm Phê duyệt lại cho tài xế.',
+                }
+          );
         }
       }
       setAssignModalOpen(false);

@@ -41,7 +41,7 @@ interface RegisterAccountFormProps {
   initialRouteId?: string;
   initialStopId?: string;
   initialAddress?: string;
-  onBackToLogin: (prefillEmail?: string) => void;
+  onBackToLogin: (prefillEmail?: string, registeredRole?: 'parent' | 'driver') => void;
   onOpenConsult?: () => void;
 }
 
@@ -380,7 +380,7 @@ export function RegisterAccountForm({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => onBackToLogin(submittedAccount.email)}
+            onClick={() => onBackToLogin(submittedAccount.email, submittedAccount.role)}
             className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-slate-800"
           >
             <ArrowLeft className="h-4 w-4 text-amber-400" />
