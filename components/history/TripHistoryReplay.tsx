@@ -230,11 +230,17 @@ export function TripHistoryReplay({
 
   const activePath = useMemo(() => {
     if (!selectedTrip) return [];
-    if (snapToRoadEnabled && snappedPath && snappedPath.length >= 2) {
-      return snappedPath;
+    if (snapToRoadEnabled) {
+      if (snappedPath && snappedPath.length >= 2) {
+        return snappedPath;
+      }
+      // Trong khi đang chờ OSRM bám đường (~250ms), giữ điểm xuất phát thay vì chớp đường thẳng xuyên nhà
+      if (snappingRoad && selectedTrip.path.length > 0) {
+        return [selectedTrip.path[0]];
+      }
     }
     return selectedTrip.path;
-  }, [selectedTrip, snapToRoadEnabled, snappedPath]);
+  }, [selectedTrip, snapToRoadEnabled, snappedPath, snappingRoad]);
 
   // Vòng lặp phát lại mượt mà dọc theo tọa độ bám đường phố thật
   useEffect(() => {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
+import { useIncrementalRoadTrail } from '@/hooks/useIncrementalRoadTrail';
 import { BusMap } from '@/components/map/BusMap';
 import { SCHOOL_INFO } from '@/data/mock';
 import { firebaseProjectId, isFirebaseConfigured } from '@/lib/firebase';
@@ -45,7 +46,6 @@ import {
   getPolylineLengthKm,
   haversineDistanceKm,
   liveGpsService,
-  snapTrailToRoads,
   toLiveBusCode,
   toStoreBusId,
 } from '@/services';
@@ -117,13 +117,6 @@ export function LiveTrackViewer() {
   );
   const [livePayload, setLivePayload] = useState<LiveGpsPayload | null>(null);
   const [trailPoints, setTrailPoints] = useState<GpsTrailPoint[]>([]);
-  const [snappedTrailPoints, setSnappedTrailPoints] = useState<GpsTrailPoint[]>(
-    []
-  );
-  const [trailSnapSource, setTrailSnapSource] = useState<
-    'osrm_match' | 'osrm_route' | 'raw'
-  >('raw');
-  const lastSnappedCountRef = useRef<number>(0);
   const [showTrail, setShowTrail] = useState(true);
   const [followBus, setFollowBus] = useState(true);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -226,7 +219,6 @@ export function LiveTrackViewer() {
   useEffect(() => {
     if (!livePayload?.tripId) {
       setTrailPoints([]);
-      setSnappedTrailPoints([]);
       return;
     }
     const unsub = liveGpsService.subscribeHistory(
@@ -239,33 +231,12 @@ export function LiveTrackViewer() {
     return () => unsub();
   }, [busCode, livePayload?.tripId]);
 
-  // Tự động khớp vệt GPS sống vào đường phố thật (OSRM) để không vẽ đường thẳng xuyên nhà khi xe đi đường khác / rẽ hướng
-  useEffect(() => {
-    if (trailPoints.length < 2) {
-      setSnappedTrailPoints(trailPoints);
-      setTrailSnapSource('raw');
-      lastSnappedCountRef.current = 0;
-      return;
-    }
-    let cancelled = false;
-    const delayMs = lastSnappedCountRef.current === 0 ? 350 : 650;
-    const timer = setTimeout(() => {
-      void snapTrailToRoads(trailPoints).then((res) => {
-        if (!cancelled && res.points.length >= 2) {
-          setSnappedTrailPoints(res.points);
-          setTrailSnapSource(res.source);
-          lastSnappedCountRef.current = trailPoints.length;
-        }
-      });
-    }, delayMs);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [trailPoints]);
-
-  const renderedTrailPoints =
-    snappedTrailPoints.length >= 2 ? snappedTrailPoints : trailPoints;
+  // Đi tới đâu vẽ đường bám sát mặt đường thật OpenStreetMap (OSRM) tới đó — không bao giờ nối xuyên nhà!
+  const {
+    roadTrail: renderedTrailPoints,
+    isSnapping: isSnappingTrail,
+    isRoadSnapped,
+  } = useIncrementalRoadTrail(trailPoints, showTrail);
 
   // Ghép thông tin xe & tuyến từ store (nếu trùng bus-01/bus-02/bus-03)
   const storeBus = useMemo(() => {
@@ -1002,9 +973,11 @@ export function LiveTrackViewer() {
                 Vệt GPS thực tế ({trailPoints.length} điểm •{' '}
                 {trailDistanceKm.toFixed(2)} km)
               </span>
-              {trailPoints.length >= 2 && trailSnapSource !== 'raw' && (
+              {trailPoints.length >= 2 && (isRoadSnapped || isSnappingTrail) && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                  Đã bám đường thật (OSRM)
+                  {isRoadSnapped
+                    ? 'Đã bám đường thật (OSRM)'
+                    : 'Đang bám đường phố thật...'}
                 </span>
               )}
               <span className="flex items-center gap-1.5">

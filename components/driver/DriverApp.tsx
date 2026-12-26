@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
+import { useIncrementalRoadTrail } from '@/hooks/useIncrementalRoadTrail';
 import {
   canTransitionAttendance,
   getInvalidAttendanceTransitionReason,
@@ -83,7 +84,6 @@ import {
   postTelemetryToServer,
   reverseGeocodePoint,
   SimulationSpeed,
-  snapTrailToRoads,
   toLiveBusCode,
   trackingStore,
   tripHistoryService,
@@ -214,9 +214,6 @@ export function DriverApp() {
   const [filterStats, setFilterStats] =
     useState<GpsFilterStats>(INITIAL_FILTER_STATS);
   const [trailPoints, setTrailPoints] = useState<GpsTrailPoint[]>([]);
-  const [snappedTrailPoints, setSnappedTrailPoints] = useState<GpsTrailPoint[]>(
-    []
-  );
   const [wakeLockEnabled, setWakeLockEnabled] = useState(false);
   const [wakeLockSupported, setWakeLockSupported] = useState(true);
   const [copiedTrackLink, setCopiedTrackLink] = useState(false);
@@ -237,6 +234,7 @@ export function DriverApp() {
   const liveGpsActiveRef = useRef(false);
   const activeTripIdRef = useRef('');
   const trailPointsRef = useRef<GpsTrailPoint[]>([]);
+  const snappedTrailRef = useRef<GpsTrailPoint[]>([]);
   const noiseFilterRef = useRef<GpsNoiseFilter>(new GpsNoiseFilter());
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const wantWakeLockRef = useRef(false);
@@ -339,26 +337,13 @@ export function DriverApp() {
     return () => unsubTrail();
   }, [bus, busCode, activeTripId]);
 
-  // Khớp vệt GPS trên bản đồ Tài xế vào đường phố thật OSRM (chỉ chạy khi có >= 2 điểm & đang mở tab Bản đồ)
+  // Đi tới đâu ghi & khớp đường bám sát mặt đường thật OpenStreetMap (OSRM) tới đó — không nối xuyên nhà!
+  const { roadTrail: snappedTrailPoints, isRoadSnapped } =
+    useIncrementalRoadTrail(trailPoints, true);
+
   useEffect(() => {
-    if (trailPoints.length < 2) {
-      setSnappedTrailPoints(trailPoints);
-      return;
-    }
-    if (activeTab !== 'map') return;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      void snapTrailToRoads(trailPoints).then((res) => {
-        if (!cancelled && res.points.length >= 2) {
-          setSnappedTrailPoints(res.points);
-        }
-      });
-    }, 1000);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [trailPoints, activeTab]);
+    snappedTrailRef.current = snappedTrailPoints;
+  }, [snappedTrailPoints]);
 
   // Wake Lock Helpers (Giữ sáng màn hình trên điện thoại ngoài đường)
   const acquireWakeLock = useCallback(async () => {
@@ -518,10 +503,12 @@ export function DriverApp() {
   const persistAutoCheckpoint = useCallback(
     (tripId: string, force = false) => {
       if (!bus || !tripId) return;
-      const pts =
+      const rawPts =
         trailPointsRef.current.length > 0
           ? trailPointsRef.current
           : liveGpsService.getLocalTrail(busCode, tripId);
+      const pts =
+        snappedTrailRef.current.length >= 2 ? snappedTrailRef.current : rawPts;
       if (pts.length < 2) return;
 
       const now = Date.now();
@@ -919,7 +906,11 @@ export function DriverApp() {
   const handleSaveRealGpsSample = async (syncAsRoutePath: boolean) => {
     if (!bus) return;
     const latestTrail =
-      trailPointsRef.current.length > 0 ? trailPointsRef.current : trailPoints;
+      snappedTrailRef.current.length >= 2
+        ? snappedTrailRef.current
+        : trailPointsRef.current.length > 0
+          ? trailPointsRef.current
+          : trailPoints;
     setSavingFieldSample(true);
     try {
       const saved = await saveTripSnapshot({
@@ -2288,6 +2279,11 @@ export function DriverApp() {
               <span className="font-mono text-slate-600">
                 {bus.currentLat.toFixed(4)}, {bus.currentLng.toFixed(4)}
               </span>
+              {isRoadSnapped && snappedTrailPoints.length >= 2 && (
+                <span className="mt-1 inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-bold text-emerald-700">
+                  Đã bám đường thật (OSRM)
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-1.5">
               <button
@@ -2330,9 +2326,7 @@ export function DriverApp() {
             offlineBusIds={busSimModes[bus.id] === 'disconnected' ? [bus.id] : []}
             deviationLines={driverDeviationLines}
             incidents={busIncidents}
-            trailPoints={
-              snappedTrailPoints.length >= 2 ? snappedTrailPoints : trailPoints
-            }
+            trailPoints={snappedTrailPoints}
             accuracyCircle={
               lastLivePayload
                 ? {
@@ -2716,9 +2710,11 @@ export function DriverApp() {
           const capturedTripId =
             activeTripId || lastLivePayload?.tripId || undefined;
           const baseTrail =
-            trailPointsRef.current.length > 0
-              ? [...trailPointsRef.current]
-              : [...trailPoints];
+            snappedTrailRef.current.length >= 2
+              ? [...snappedTrailRef.current]
+              : trailPointsRef.current.length > 0
+                ? [...trailPointsRef.current]
+                : [...trailPoints];
 
           void (async () => {
             let finalTrail = baseTrail;

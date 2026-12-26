@@ -23,6 +23,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useTracking } from '@/hooks/useTracking';
+import { useIncrementalRoadTrail } from '@/hooks/useIncrementalRoadTrail';
 import { BusMap } from '@/components/map/BusMap';
 import { QuickCallButton } from '@/components/call/QuickCallButton';
 import {
@@ -45,6 +46,7 @@ import {
   Bus,
   BusSimAnomalyMode,
   ConnectionHealthResult,
+  GpsTrailPoint,
   LiveGpsPayload,
   RouteDeviationResult,
 } from '@/types';
@@ -322,6 +324,27 @@ export function AdminLiveMonitor() {
     monitoredFleet[0] ??
     null;
   const selectedBus = selectedMonitor?.bus ?? null;
+  const selectedBusCode = selectedMonitor?.busCode ?? null;
+  const selectedTripId = selectedMonitor?.livePayload?.tripId ?? null;
+  const [selectedRawTrail, setSelectedRawTrail] = useState<GpsTrailPoint[]>([]);
+
+  useEffect(() => {
+    if (!selectedBusCode || !selectedTripId) {
+      setSelectedRawTrail([]);
+      return;
+    }
+    const unsub = liveGpsService.subscribeHistory(
+      selectedBusCode,
+      selectedTripId,
+      (pts) => setSelectedRawTrail(pts)
+    );
+    return () => unsub();
+  }, [selectedBusCode, selectedTripId]);
+
+  const { roadTrail: selectedRoadTrail } = useIncrementalRoadTrail(
+    selectedRawTrail,
+    Boolean(selectedBusCode)
+  );
   const selectedRoute = snapshot.routes.find(
     (r) => r.id === selectedBus?.routeId
   );
@@ -873,6 +896,7 @@ export function AdminLiveMonitor() {
             students={snapshot.students}
             incidents={snapshot.incidents}
             selectedBusId={selectedBusId}
+            trailPoints={selectedRoadTrail}
             followSelectedBus={followBus}
             offRouteBusIds={offRouteBusIds}
             offlineBusIds={offlineBusIds}

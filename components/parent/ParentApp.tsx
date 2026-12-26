@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
+import { useIncrementalRoadTrail } from '@/hooks/useIncrementalRoadTrail';
 import {
   calculateEtaToStop,
   estimateMultiStopEtas,
@@ -34,7 +35,7 @@ import { SCHOOL_INFO } from '@/data/mock';
 import { BusMap } from '@/components/map/BusMap';
 import { ContactSupportPanel } from '@/components/support/ContactSupportPanel';
 import { QuickCallButton } from '@/components/call/QuickCallButton';
-import { Bus, LiveGpsPayload } from '@/types';
+import { Bus, GpsTrailPoint, LiveGpsPayload } from '@/types';
 import {
   ATTENDANCE_STATUS_META,
   BUS_STATUS_META,
@@ -72,6 +73,7 @@ export function ParentApp() {
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [livePayload, setLivePayload] = useState<LiveGpsPayload | null>(null);
+  const [rawLiveTrail, setRawLiveTrail] = useState<GpsTrailPoint[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
@@ -99,12 +101,32 @@ export function ParentApp() {
   // Lắng nghe tín hiệu GPS live từ Firebase RTDB / LiveGpsService cho đúng xe của con
   useEffect(() => {
     setLivePayload(null);
+    setRawLiveTrail([]);
     if (!busCode) return;
     const unsub = liveGpsService.subscribeLive(busCode, (payload) => {
       setLivePayload(payload);
     });
     return () => unsub();
   }, [busCode]);
+
+  // Lắng nghe vệt đi trực tiếp của xe con & bám đường thật theo từng đoạn di chuyển (không nối xuyên nhà)
+  useEffect(() => {
+    if (!busCode || !livePayload?.tripId) {
+      setRawLiveTrail([]);
+      return;
+    }
+    const unsub = liveGpsService.subscribeHistory(
+      busCode,
+      livePayload.tripId,
+      (pts) => setRawLiveTrail(pts)
+    );
+    return () => unsub();
+  }, [busCode, livePayload?.tripId]);
+
+  const { roadTrail: snappedLiveTrail } = useIncrementalRoadTrail(
+    rawLiveTrail,
+    Boolean(busCode)
+  );
 
   // Hợp nhất tọa độ & tốc độ trực tiếp từ Firebase RTDB vào dữ liệu xe của con
   const bus: Bus | undefined = useMemo(() => {
@@ -689,6 +711,10 @@ export function ParentApp() {
               </div>
               <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-500">
                 <span className="flex items-center gap-1">
+                  <span className="h-2 w-4 rounded-full bg-amber-500" />
+                  Đường xe đã đi
+                </span>
+                <span className="flex items-center gap-1">
                   <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
                   Trạm của con
                 </span>
@@ -707,6 +733,7 @@ export function ParentApp() {
               incidents={activeBusIncidents}
               selectedBusId={bus?.id ?? null}
               highlightedStopId={pickupStop?.id ?? null}
+              trailPoints={snappedLiveTrail}
               followSelectedBus={isTrackingBusSimulating || signalStatus.state === 'online'}
               isSignalLost={signalStatus.isLost}
               offRouteBusIds={

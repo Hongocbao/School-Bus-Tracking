@@ -19,6 +19,7 @@ import {
   Student,
 } from '@/types';
 import { BUS_STATUS_META, cn, formatTime } from '@/lib/utils';
+import { haversineDistanceKm } from '@/services';
 
 export interface BusMapProps {
   buses: Bus[];
@@ -684,7 +685,7 @@ export default function BusMapInner({
     onSelectAlternativeRoute,
   ]);
 
-  // 6. Vẽ vệt đường đi thực tế (Live GPS Trail Polyline)
+  // 6. Vẽ vệt đường đi thực tế (Live GPS Trail Polyline — tách đoạn nếu có khoảng hở > 220m để KHÔNG BAO GIỜ nối xuyên lục địa!)
   useEffect(() => {
     const trailGroup = trailLayerGroupRef.current;
     if (!trailGroup) return;
@@ -692,9 +693,28 @@ export default function BusMapInner({
 
     if (trailPoints.length === 0) return;
 
-    const coords: [number, number][] = trailPoints.map((p) => [p.lat, p.lng]);
+    // Tách vệt thành các đoạn liên tục theo mặt đường (ngưỡng tối đa 220m giữa 2 đỉnh liên tiếp)
+    const segments: [number, number][][] = [];
+    let currentSeg: [number, number][] = [[trailPoints[0].lat, trailPoints[0].lng]];
 
-    if (coords.length >= 2) {
+    for (let i = 1; i < trailPoints.length; i++) {
+      const prev = trailPoints[i - 1];
+      const curr = trailPoints[i];
+      const gapM = haversineDistanceKm(prev, curr) * 1000;
+      if (gapM > 220) {
+        if (currentSeg.length >= 2) {
+          segments.push(currentSeg);
+        }
+        currentSeg = [[curr.lat, curr.lng]];
+      } else {
+        currentSeg.push([curr.lat, curr.lng]);
+      }
+    }
+    if (currentSeg.length >= 2) {
+      segments.push(currentSeg);
+    }
+
+    segments.forEach((coords) => {
       // Viền trắng làm nổi bật vệt GPS trên đường phố OSM
       L.polyline(coords, {
         color: '#FFFFFF',
@@ -708,18 +728,19 @@ export default function BusMapInner({
       const trailLine = L.polyline(coords, {
         color: '#F59E0B',
         weight: 5,
-        opacity: 0.95,
+        opacity: 0.96,
         lineCap: 'round',
         lineJoin: 'round',
         interactive: !pickMode,
       });
       if (!pickMode) {
-        trailLine.bindTooltip(`Vệt GPS thực tế (${trailPoints.length} điểm)`, {
-          sticky: true,
-        });
+        trailLine.bindTooltip(
+          `Vệt đường xe đã đi (${trailPoints.length} điểm bám đường)`,
+          { sticky: true }
+        );
       }
       trailLine.addTo(trailGroup);
-    }
+    });
 
     // Chấm xanh điểm xuất phát vệt đi
     const first = trailPoints[0];
@@ -786,17 +807,6 @@ export default function BusMapInner({
     if (!customStops || customStops.length === 0) return;
 
     const ordered = [...customStops].sort((a, b) => a.orderIndex - b.orderIndex);
-    if (ordered.length >= 2) {
-      L.polyline(
-        ordered.map((s) => [s.lat, s.lng] as [number, number]),
-        {
-          color: '#7C3AED',
-          weight: 3.5,
-          opacity: 0.75,
-          dashArray: '6 8',
-        }
-      ).addTo(group);
-    }
 
     ordered.forEach((st) => {
       L.marker([st.lat, st.lng], {

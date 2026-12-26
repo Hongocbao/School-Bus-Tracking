@@ -56,6 +56,7 @@ interface OsrmMatchResponse {
 }
 
 const snappedTrailCache = new Map<string, SnappedTrailResult>();
+const segmentRoadCache = new Map<string, [number, number][]>();
 
 /** Giảm mật độ tọa độ mượt mà để lưu Firebase nhanh nhưng vẫn bám sát từng khúc cua */
 export function downsampleWaypoints(
@@ -372,11 +373,12 @@ function pickTrailAnchors(
 /** Ánh xạ lại thời gian, tốc độ đo thực tế và góc hướng từ vệt GPS gốc lên đường phố OSRM đã khớp */
 function mapTelemetryOntoRoadCoords(
   roadCoords: [number, number][],
-  rawPoints: GpsTrailPoint[]
+  rawPoints: GpsTrailPoint[],
+  maxPoints = 360
 ): GpsTrailPoint[] {
   const simplifiedGeo = downsampleWaypoints(
     roadCoords.map(([lng, lat]) => ({ lat, lng })),
-    240
+    maxPoints
   );
   if (simplifiedGeo.length < 2) return rawPoints;
 
@@ -490,8 +492,77 @@ async function queryOsrmTrailRoute(
 }
 
 /**
+ * Khớp NGAY TỨC THÌ một đoạn vừa di chuyển (từ điểm cũ -> điểm GPS mới nhất) vào đúng đường phố thật OSRM.
+ * Dùng cho chế độ "đi tới đâu ghi & vẽ đường bám sát đường phố thật tới đó" (incremental live road tracing).
+ */
+export async function snapSegmentToRoad(
+  from: GpsTrailPoint,
+  to: GpsTrailPoint
+): Promise<GpsTrailPoint[] | null> {
+  const straightMeters = haversineDistanceKm(from, to) * 1000;
+  if (!Number.isFinite(straightMeters) || straightMeters < 3) {
+    return null;
+  }
+
+  const key = `${from.lat.toFixed(5)},${from.lng.toFixed(5)}->${to.lat.toFixed(
+    5
+  )},${to.lng.toFixed(5)}`;
+  let roadCoords = segmentRoadCache.get(key) ?? null;
+
+  if (!roadCoords) {
+    roadCoords = await queryOsrmTrailRoute([from, to]);
+    if (roadCoords && roadCoords.length >= 2) {
+      // Bảo vệ chống OSRM đi vòng cả dãy nhà chỉ vì nhiễu nhỏ < 18m tại chỗ
+      const roadGeo = roadCoords.map(([lng, lat]) => ({ lat, lng }));
+      const roadMeters = getPolylineLengthKm(roadGeo) * 1000;
+      if (straightMeters < 18 && roadMeters > straightMeters * 4.5 && roadMeters > 90) {
+        return null;
+      }
+      if (segmentRoadCache.size > 800) {
+        segmentRoadCache.clear();
+      }
+      segmentRoadCache.set(key, roadCoords);
+    }
+  }
+
+  if (!roadCoords || roadCoords.length < 2) return null;
+  return mapTelemetryOntoRoadCoords(roadCoords, [from, to], 60);
+}
+
+/** Route từng chặng chồng lấn 18 điểm qua OSRM để chuyến 30-60 phút có nhiều khúc cua vẫn bám 100% đường phố thật */
+async function queryOsrmChunkedRoute(
+  anchors: GpsTrailPoint[]
+): Promise<[number, number][] | null> {
+  if (anchors.length < 2) return null;
+  const CHUNK_SIZE = 18;
+  if (anchors.length <= CHUNK_SIZE) {
+    return queryOsrmTrailRoute(anchors);
+  }
+
+  const chunks: GpsTrailPoint[][] = [];
+  for (let start = 0; start < anchors.length - 1; start += CHUNK_SIZE - 1) {
+    const slice = anchors.slice(start, start + CHUNK_SIZE);
+    if (slice.length >= 2) chunks.push(slice);
+  }
+
+  const stitched: [number, number][] = [];
+  for (const chunk of chunks) {
+    const seg = await queryOsrmTrailRoute(chunk);
+    if (seg && seg.length >= 2) {
+      if (stitched.length > 0) {
+        stitched.push(...seg.slice(1));
+      } else {
+        stitched.push(...seg);
+      }
+    }
+  }
+
+  return stitched.length >= 2 ? stitched : null;
+}
+
+/**
  * Khớp vệt GPS thực tế (kể cả khi tài xế rẽ sang tuyến đường khác so với lộ trình Admin thiết kế
- * hoặc bị thưa điểm GPS) vào ĐÚNG ĐƯỜNG PHỐ THẬT trên OpenStreetMap bằng OSRM Map Matching + Routing.
+ * hoặc bị thưa điểm GPS) vào ĐÚNG ĐƯỜNG PHỐ THẬT trên OpenStreetMap bằng OSRM Map Matching + Chunked Routing.
  * Tránh tuyệt đối hiện tượng vẽ đường thẳng "xuyên lục địa" cắt ngang nhà dân/sông ngòi.
  */
 export async function snapTrailToRoads(
@@ -517,14 +588,13 @@ export async function snapTrailToRoads(
   const cached = snappedTrailCache.get(cacheKey);
   if (cached) return cached;
 
-  const anchors = pickTrailAnchors(rawPoints, 42);
+  const anchors = pickTrailAnchors(rawPoints, 45);
   if (anchors.length < 2) {
-    const rawRes: SnappedTrailResult = {
+    return {
       points: rawPoints,
       distanceKm: getPolylineLengthKm(rawPoints),
       source: 'raw',
     };
-    return rawRes;
   }
 
   // Kiểm tra khoảng hở lớn nhất giữa 2 điểm liên tiếp
@@ -534,11 +604,11 @@ export async function snapTrailToRoads(
     if (g > maxGapMeters) maxGapMeters = g;
   }
 
-  // 1. Thử OSRM Map Matching nếu vệt GPS tương đối đều (không nhảy hở quá lớn)
-  if (anchors.length >= 3 && maxGapMeters <= 320) {
+  // 1. Thử OSRM Map Matching (radius=30m) nếu vệt GPS tương đối đều
+  if (anchors.length >= 3 && maxGapMeters <= 280) {
     const matchedCoords = await queryOsrmMatch(anchors);
     if (matchedCoords && matchedCoords.length >= 2) {
-      const snapped = mapTelemetryOntoRoadCoords(matchedCoords, rawPoints);
+      const snapped = mapTelemetryOntoRoadCoords(matchedCoords, rawPoints, 360);
       const res: SnappedTrailResult = {
         points: snapped,
         distanceKm: Number(getPolylineLengthKm(snapped).toFixed(2)),
@@ -549,11 +619,11 @@ export async function snapTrailToRoads(
     }
   }
 
-  // 2. Fallback OSRM Route qua tối đa 22 điểm mấu chốt — đảm bảo 100% bám sát đường thật kể cả khi rẽ đường khác hoặc thưa điểm
-  const routeAnchors = pickTrailAnchors(rawPoints, 22);
-  const routedCoords = await queryOsrmTrailRoute(routeAnchors);
+  // 2. Chunked OSRM Route (tới 64 điểm mấu chốt chia từng chặng 18 điểm) — bám 100% đường phố thật kể cả khi rẽ nhiều khúc cua hoặc thưa điểm
+  const routeAnchors = pickTrailAnchors(rawPoints, 64);
+  const routedCoords = await queryOsrmChunkedRoute(routeAnchors);
   if (routedCoords && routedCoords.length >= 2) {
-    const snapped = mapTelemetryOntoRoadCoords(routedCoords, rawPoints);
+    const snapped = mapTelemetryOntoRoadCoords(routedCoords, rawPoints, 360);
     const res: SnappedTrailResult = {
       points: snapped,
       distanceKm: Number(getPolylineLengthKm(snapped).toFixed(2)),
@@ -563,10 +633,9 @@ export async function snapTrailToRoads(
     return res;
   }
 
-  const fallbackRes: SnappedTrailResult = {
+  return {
     points: rawPoints,
     distanceKm: Number(getPolylineLengthKm(rawPoints).toFixed(2)),
     source: 'raw',
   };
-  return fallbackRes;
 }

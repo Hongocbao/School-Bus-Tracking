@@ -49,6 +49,8 @@ Write live updates to `buses/{busId}/live` and append trail points to `buses/{bu
 4. **Accurate Source Tagging & Remote Trail Merge on Trip End:**
    - Before finalizing `endTrip` / `saveTripSnapshot`, fetch & merge remote `buses/{busId}/history/{tripId}` from Firebase RTDB with local trail points (never overwrite local trail with `[]` when offline) and capture a final destination GPS fix if GPS is active.
    - Only tag `source: 'simulated'` when the GPS simulator is actually running for that bus; real road drives must ALWAYS remain `source: 'real_gps'` even if the browser tab reloaded mid-trip.
-5. **Signal Loss Detection & Road Snapping:**
+5. **Signal Loss Detection & Incremental Live Road Tracing (Zero Straight "Xuyên Lục Địa" Lines):**
    - On `/track`, display a warning when `Date.now() - updatedAt > 15s` and a high-visibility signal loss alert when `> 30s`.
-   - Snap live and historical GPS trails to real OSM roads using OSRM `match/v1/driving` with `radiuses=30` (never `>= 50`, which returns `400 TooBig` on public OSRM) with automatic fallback to `route/v1/driving`.
+   - **Never use a cancelling debounce** for live road snapping while moving every 1–2s (otherwise the timer resets forever until the bus stops). Use `useIncrementalRoadTrail` (`hooks/useIncrementalRoadTrail.ts`) + `snapSegmentToRoad` (`services/roadRoutingService.ts`) to snap each newly driven leg `(prev -> curr)` via OSRM immediately (~100ms) and append street geometry point-by-point across `/driver`, `/track`, `/parent`, and `/admin`.
+   - For historical/long trips (`/history`), use chunked OSRM routing (overlapping 18-anchor chunks up to 64 key turns) + OSRM `match/v1/driving` with `radiuses=30` (never `>= 50`, which returns `400 TooBig` on public OSRM).
+   - As a hard map safety net in `BusMapInner.tsx`, split any polyline gap `> 220m` into separate continuous sub-segments so an offline gap can NEVER draw a solid straight line cutting across buildings or rivers.
