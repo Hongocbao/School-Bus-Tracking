@@ -23,6 +23,11 @@ async function resolveRtdbUrl(): Promise<string> {
   return DEFAULT_RTDB_URL;
 }
 
+const JSON_HEADERS = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store',
+};
+
 export async function GET() {
   const rtdbUrl = await resolveRtdbUrl();
   const controller = new AbortController();
@@ -41,7 +46,7 @@ export async function GET() {
     const snapshot = await res.json();
     return NextResponse.json(
       { ok: true, snapshot },
-      { headers: { 'Cache-Control': 'no-store' } }
+      { headers: JSON_HEADERS }
     );
   } catch {
     return NextResponse.json(
@@ -83,7 +88,7 @@ export async function PUT(req: NextRequest) {
     }
     return NextResponse.json(
       { ok: true },
-      { headers: { 'Cache-Control': 'no-store' } }
+      { headers: JSON_HEADERS }
     );
   } catch {
     return NextResponse.json(

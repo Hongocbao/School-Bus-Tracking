@@ -133,13 +133,18 @@ async function deleteAccountFromRtdb(
   }
 }
 
+const JSON_HEADERS = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store',
+};
+
 export async function GET() {
   try {
     const rtdbUrl = await resolveRtdbUrl();
     const accounts = await fetchAllAccountsFromRtdb(rtdbUrl);
     return NextResponse.json(
       { ok: true, accounts },
-      { headers: { 'Cache-Control': 'no-store' } }
+      { headers: JSON_HEADERS }
     );
   } catch {
     return NextResponse.json(
@@ -210,7 +215,7 @@ export async function POST(req: NextRequest) {
       if (!cleanId || !cleanPass) {
         return NextResponse.json(
           { ok: false, matched: false, error: 'Vui lòng nhập đầy đủ tài khoản và mật khẩu.' },
-          { headers: { 'Cache-Control': 'no-store' } }
+          { headers: JSON_HEADERS }
         );
       }
 
@@ -233,7 +238,7 @@ export async function POST(req: NextRequest) {
       if (!found) {
         return NextResponse.json(
           { ok: true, matched: false },
-          { headers: { 'Cache-Control': 'no-store' } }
+          { headers: JSON_HEADERS }
         );
       }
 
@@ -244,7 +249,7 @@ export async function POST(req: NextRequest) {
             matched: true,
             error: 'Mật khẩu chưa chính xác. Vui lòng kiểm tra lại.',
           },
-          { headers: { 'Cache-Control': 'no-store' } }
+          { headers: JSON_HEADERS }
         );
       }
 
@@ -255,7 +260,7 @@ export async function POST(req: NextRequest) {
             matched: true,
             error: `Hồ sơ "${found.displayName}" đang chờ Quản trị viên nhà trường phê duyệt. Cần hỗ trợ nhanh vui lòng gọi Hotline ${SCHOOL_INFO.hotline}.`,
           },
-          { headers: { 'Cache-Control': 'no-store' } }
+          { headers: JSON_HEADERS }
         );
       }
 
@@ -268,7 +273,7 @@ export async function POST(req: NextRequest) {
               found.rejectionReason ? ` Lý do: ${found.rejectionReason}` : ''
             }`,
           },
-          { headers: { 'Cache-Control': 'no-store' } }
+          { headers: JSON_HEADERS }
         );
       }
 
@@ -279,13 +284,13 @@ export async function POST(req: NextRequest) {
             matched: true,
             error: `Tài khoản hiện đang bị tạm khóa bởi Quản trị viên. Vui lòng liên hệ văn phòng trường (${SCHOOL_INFO.hotline}).`,
           },
-          { headers: { 'Cache-Control': 'no-store' } }
+          { headers: JSON_HEADERS }
         );
       }
 
       return NextResponse.json(
         { ok: true, matched: true, account: found },
-        { headers: { 'Cache-Control': 'no-store' } }
+        { headers: JSON_HEADERS }
       );
     }
 
@@ -355,7 +360,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json(
         { ok: true, account: toSave },
-        { headers: { 'Cache-Control': 'no-store' } }
+        { headers: JSON_HEADERS }
       );
     }
 
@@ -413,7 +418,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json(
         { ok: true, account: updated },
-        { headers: { 'Cache-Control': 'no-store' } }
+        { headers: JSON_HEADERS }
       );
     }
 
@@ -446,7 +451,7 @@ export async function POST(req: NextRequest) {
       }
       return NextResponse.json(
         { ok: true, account: updated },
-        { headers: { 'Cache-Control': 'no-store' } }
+        { headers: JSON_HEADERS }
       );
     }
 
@@ -477,7 +482,7 @@ export async function POST(req: NextRequest) {
       }
       return NextResponse.json(
         { ok: true, account: updated },
-        { headers: { 'Cache-Control': 'no-store' } }
+        { headers: JSON_HEADERS }
       );
     }
 
@@ -485,7 +490,7 @@ export async function POST(req: NextRequest) {
       await deleteAccountFromRtdb(rtdbUrl, body.id);
       return NextResponse.json(
         { ok: true },
-        { headers: { 'Cache-Control': 'no-store' } }
+        { headers: JSON_HEADERS }
       );
     }
 
