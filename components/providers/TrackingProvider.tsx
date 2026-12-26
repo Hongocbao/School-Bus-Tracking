@@ -13,6 +13,7 @@ import {
   buildCompletedTripRecord,
   gpsSimulator,
   liveGpsService,
+  mergeTrailPoints,
   SimulationSpeed,
   supportService,
   toLiveBusCode,
@@ -549,12 +550,18 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
         const busCode = toLiveBusCode(busId);
         const livePayload = liveGpsService.getLocalLive(busCode);
         const resolvedTripId = options?.tripId || livePayload?.tripId || undefined;
-        const resolvedTrail =
-          options?.trailPoints && options.trailPoints.length >= 2
-            ? options.trailPoints
-            : resolvedTripId
-              ? liveGpsService.getLocalTrail(busCode, resolvedTripId)
-              : [];
+
+        // Luôn kéo & gộp toàn bộ vệt GPS trên Firebase RTDB với cục bộ (không bị mất điểm khi reload hoặc chạy nền)
+        const remoteTrail = resolvedTripId
+          ? await liveGpsService.fetchRemoteHistory(busCode, resolvedTripId)
+          : [];
+        const localTrail = resolvedTripId
+          ? liveGpsService.getLocalTrail(busCode, resolvedTripId)
+          : [];
+        const resolvedTrail = mergeTrailPoints(
+          options?.trailPoints ?? [],
+          mergeTrailPoints(remoteTrail, localTrail)
+        );
 
         const sim = gpsSimulator.getState();
         const wasSimulating =
@@ -584,7 +591,7 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           pushToast({
             type: 'success',
             title: `Đã kết thúc & lưu hành trình xe ${bus.plateNumber}`,
-            description: `Đã lưu ${record.totalDistanceKm} km (TB ${record.avgSpeedKmh} km/h). Xem lại tại Lịch sử chuyến đi.`,
+            description: `Đã lưu ${record.totalDistanceKm} km • ${record.pointsCount} điểm (TB ${record.avgSpeedKmh} km/h). Xem lại tại Lịch sử chuyến đi.`,
           });
         }
       },
@@ -596,12 +603,16 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
         const busCode = toLiveBusCode(bus.id);
         const live = liveGpsService.getLocalLive(busCode);
         const resolvedTripId = tripId || live?.tripId;
-        const resolvedTrail =
-          trailPoints && trailPoints.length >= 2
-            ? trailPoints
-            : resolvedTripId
-              ? liveGpsService.getLocalTrail(busCode, resolvedTripId)
-              : [];
+        const remoteTrail = resolvedTripId
+          ? await liveGpsService.fetchRemoteHistory(busCode, resolvedTripId)
+          : [];
+        const localTrail = resolvedTripId
+          ? liveGpsService.getLocalTrail(busCode, resolvedTripId)
+          : [];
+        const resolvedTrail = mergeTrailPoints(
+          trailPoints ?? [],
+          mergeTrailPoints(remoteTrail, localTrail)
+        );
         const route = snap.routes.find((r) => r.id === bus.routeId) ?? null;
         const stops = snap.stops.filter((s) => s.routeId === bus.routeId);
         const record = buildCompletedTripRecord({
@@ -611,7 +622,7 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           students: snap.students,
           trailPoints: resolvedTrail,
           source: source ?? (gpsSimulator.getState().running ? 'simulated' : 'real_gps'),
-          tripId: resolvedTripId ? `${resolvedTripId}-snap` : undefined,
+          tripId: resolvedTripId || undefined,
           endedAt: Date.now(),
         });
         await tripHistoryService.saveTrip(record);

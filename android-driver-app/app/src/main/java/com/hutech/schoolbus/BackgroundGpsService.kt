@@ -15,7 +15,9 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -35,9 +37,12 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Android Foreground Location Service — ghi & gửi GPS liên tục ngay cả khi TẮT/KHÓA MÀN HÌNH.
- * Đồng bộ trực tiếp với Firebase RTDB (buses/{busCode}/live & history/{tripId}) + Server /api/gps/telemetry
- * và tự lưu bản ghi hoàn chỉnh vào tripRecords/{tripId} khi tài xế dừng chuyến.
+ * Android Foreground Location Service — ghi & gửi GPS liên tục 30-60+ phút ngay cả khi TẮT/KHÓA MÀN HÌNH.
+ * - Dùng đồng thời GPS + Network + Fused (Android 12+) + Watchdog 12s chống OS treo bộ thu GPS.
+ * - Lọc nhiễu chống khóa chết (ngưỡng sai số 120m, tự phục hồi sau 2 điểm xác nhận nếu đi qua hầm/cầu vượt).
+ * - Lưu bền vệt GPS vào SharedPreferences (không mất chuyến khi Android khởi động lại tiến trình)
+ *   và nén đều giữ trọn điểm đầu-cuối (không cắt mất 10 phút đầu).
+ * - Tự động lưu checkpoint vào tripRecords/{tripId} (/history) mỗi 25 giây hoặc mỗi 6 điểm mới!
  */
 class BackgroundGpsService : Service(), LocationListener {
 
@@ -56,6 +61,9 @@ class BackgroundGpsService : Service(), LocationListener {
             "https://bus.hutechvn.workers.dev/api/gps/telemetry"
         private const val PREFS_NAME = "school_bus_bg_gps_prefs"
         private const val KEY_OFFLINE_QUEUE = "offline_queue_json"
+        private const val KEY_ACTIVE_TRAIL = "active_trip_trail_json"
+        private const val KEY_ACTIVE_META = "active_trip_meta_json"
+        private const val MAX_TRAIL_POINTS = 1200
 
         @Volatile
         var isRunning: Boolean = false
@@ -109,13 +117,36 @@ class BackgroundGpsService : Service(), LocationListener {
     private var locationManager: LocationManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val watchdogHandler = Handler(Looper.getMainLooper())
 
     private var tripStartedAtMs: Long = 0L
     private var lastAcceptedLocation: Location? = null
     private var lastEmitMs: Long = 0L
+    private var lastFixCallbackMs: Long = 0L
+    private var lastCheckpointMs: Long = 0L
+    private var lastCheckpointPoints: Int = 0
+    private var pendingSpikeLat: Double? = null
+    private var pendingSpikeLng: Double? = null
+    private var pendingSpikeMs: Long = 0L
     private var speedSum: Double = 0.0
     private var speedSamples: Int = 0
     private val tripTrailBuffer = mutableListOf<JSONObject>()
+
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            if (!isRunning) return
+            val silentMs = System.currentTimeMillis() - lastFixCallbackMs
+            if (silentMs >= 20_000L) {
+                statusNote = "Đang tự khởi động lại bộ thu GPS..."
+                emitUiBroadcast()
+                registerLocationListeners()
+                lastFixCallbackMs = System.currentTimeMillis()
+            }
+            // Định kỳ đẩy checkpoint lên /history để không bao giờ mất dữ liệu 30 phút
+            maybeCheckpointTripRecord(force = false)
+            watchdogHandler.postDelayed(this, 12_000L)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -131,46 +162,107 @@ class BackgroundGpsService : Service(), LocationListener {
                 stopAndSaveTrip()
                 return START_NOT_STICKY
             }
-            ACTION_START, null -> {
-                val busCode = intent?.getStringExtra(EXTRA_BUS_CODE)
+            ACTION_START -> {
+                val busCode = intent.getStringExtra(EXTRA_BUS_CODE)
                     ?.trim()
                     ?.uppercase(Locale.US)
                     ?.ifEmpty { "BUS-01" } ?: currentBusCode
-                startTracking(busCode)
+                startTracking(busCode, restoreIfPossible = false)
+                return START_STICKY
+            }
+            null -> {
+                // START_STICKY OS restart: khôi phục nguyên chuyến đang ghi dở từ SharedPreferences!
+                restoreOrStartFromPrefs()
                 return START_STICKY
             }
         }
         return START_STICKY
     }
 
-    private fun startTracking(busCode: String) {
-        if (isRunning && currentBusCode == busCode) {
+    private fun restoreOrStartFromPrefs() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val metaRaw = prefs.getString(KEY_ACTIVE_META, null)
+        if (metaRaw != null) {
+            try {
+                val meta = JSONObject(metaRaw)
+                val busCode = meta.optString("busCode", "BUS-01")
+                startTracking(busCode, restoreIfPossible = true)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        startTracking(currentBusCode, restoreIfPossible = false)
+    }
+
+    private fun startTracking(busCode: String, restoreIfPossible: Boolean) {
+        if (isRunning && currentBusCode == busCode && !restoreIfPossible) {
             emitUiBroadcast()
             return
         }
 
-        currentBusCode = busCode
-        tripStartedAtMs = System.currentTimeMillis()
-        val sdf = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US)
-        val suffix = busCode.replace("BUS-", "")
-        currentTripId = "trip-${sdf.format(Date(tripStartedAtMs))}-$suffix-apk"
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        var restored = false
+
+        if (restoreIfPossible) {
+            try {
+                val metaRaw = prefs.getString(KEY_ACTIVE_META, null)
+                val trailRaw = prefs.getString(KEY_ACTIVE_TRAIL, null)
+                if (metaRaw != null) {
+                    val meta = JSONObject(metaRaw)
+                    currentBusCode = meta.optString("busCode", busCode)
+                    currentTripId = meta.optString("tripId", "")
+                    tripStartedAtMs = meta.optLong("startedAt", System.currentTimeMillis())
+                    totalDistanceKm = meta.optDouble("totalDistanceKm", 0.0)
+                    avgSpeedKmh = meta.optDouble("avgSpeedKmh", 0.0)
+                    maxSpeedKmh = meta.optDouble("maxSpeedKmh", 0.0)
+                    synchronized(tripTrailBuffer) {
+                        tripTrailBuffer.clear()
+                        if (trailRaw != null) {
+                            val arr = JSONArray(trailRaw)
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i)
+                                if (obj != null) tripTrailBuffer.add(obj)
+                            }
+                        }
+                        savedPointsCount = tripTrailBuffer.size
+                    }
+                    restored = currentTripId.isNotEmpty()
+                }
+            } catch (_: Exception) {
+                restored = false
+            }
+        }
+
+        if (!restored) {
+            currentBusCode = busCode
+            tripStartedAtMs = System.currentTimeMillis()
+            val sdf = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US)
+            val suffix = busCode.replace("BUS-", "")
+            currentTripId = "trip-${sdf.format(Date(tripStartedAtMs))}-$suffix-apk"
+            lastSpeedKmh = 0.0
+            avgSpeedKmh = 0.0
+            maxSpeedKmh = 0.0
+            totalDistanceKm = 0.0
+            savedPointsCount = 0
+            speedSum = 0.0
+            speedSamples = 0
+            synchronized(tripTrailBuffer) {
+                tripTrailBuffer.clear()
+            }
+            persistActiveTripToPrefs()
+        }
 
         lastAcceptedLocation = null
+        pendingSpikeLat = null
+        pendingSpikeLng = null
         lastEmitMs = 0L
-        lastSpeedKmh = 0.0
-        avgSpeedKmh = 0.0
-        maxSpeedKmh = 0.0
-        totalDistanceKm = 0.0
-        savedPointsCount = 0
-        speedSum = 0.0
-        speedSamples = 0
-        synchronized(tripTrailBuffer) {
-            tripTrailBuffer.clear()
-        }
-        statusNote = "Đang dò vệ tinh GPS..."
+        lastFixCallbackMs = System.currentTimeMillis()
+        lastCheckpointMs = 0L
+        lastCheckpointPoints = 0
+        statusNote = if (restored) "Đã tự khôi phục phiên ghi GPS..." else "Đang dò vệ tinh GPS..."
         isRunning = true
 
-        val notification = buildNotification("Đang khởi động GPS chạy nền cho $busCode...")
+        val notification = buildNotification("Đang ghi GPS nền cho $currentBusCode ($savedPointsCount điểm)...")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -183,6 +275,8 @@ class BackgroundGpsService : Service(), LocationListener {
 
         acquireWakeLock()
         registerLocationListeners()
+        watchdogHandler.removeCallbacks(watchdogRunnable)
+        watchdogHandler.postDelayed(watchdogRunnable, 12_000L)
         emitUiBroadcast()
     }
 
@@ -224,7 +318,8 @@ class BackgroundGpsService : Service(), LocationListener {
                     LocationManager.GPS_PROVIDER,
                     2000L,
                     3f,
-                    this
+                    this,
+                    Looper.getMainLooper()
                 )
             }
             if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
@@ -232,12 +327,30 @@ class BackgroundGpsService : Service(), LocationListener {
                     LocationManager.NETWORK_PROVIDER,
                     5000L,
                     12f,
-                    this
+                    this,
+                    Looper.getMainLooper()
                 )
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    if (lm.allProviders.contains(LocationManager.FUSED_PROVIDER)) {
+                        lm.requestLocationUpdates(
+                            LocationManager.FUSED_PROVIDER,
+                            2500L,
+                            4f,
+                            this,
+                            Looper.getMainLooper()
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            // Chỉ dùng lastKnownLocation nếu còn MỚI (< 30 giây) — tuyệt đối không nạp vị trí cũ ở nhà gây khóa spike!
+            val nowMs = System.currentTimeMillis()
             val lastKnown = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
                 ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            if (lastKnown != null) {
+            if (lastKnown != null && (nowMs - lastKnown.time) in 0L..30_000L) {
                 onLocationChanged(lastKnown)
             }
         } catch (e: SecurityException) {
@@ -250,9 +363,13 @@ class BackgroundGpsService : Service(), LocationListener {
         if (!isRunning) return
 
         val nowMs = System.currentTimeMillis()
+        lastFixCallbackMs = nowMs
         val acc = location.accuracy
-        // Lọc điểm nhiễu độ chính xác kém (> 65m) nếu đã có điểm trước đó
-        if (acc > 65f && lastAcceptedLocation != null) {
+        val staleSec = if (lastEmitMs > 0L) (nowMs - lastEmitMs) / 1000.0 else 0.0
+        val effectiveMaxAcc = if (staleSec >= 15.0) 250f else 120f
+
+        // Lọc điểm nhiễu độ chính xác quá kém (> 120m; hoặc > 250m nếu đã quá 15s chưa có điểm)
+        if (acc > effectiveMaxAcc && lastAcceptedLocation != null) {
             return
         }
 
@@ -275,12 +392,34 @@ class BackgroundGpsService : Service(), LocationListener {
                 prev.latitude, prev.longitude,
                 location.latitude, location.longitude
             )
-            val dtSec = ((nowMs - lastEmitMs).coerceAtLeast(500L)) / 1000.0
+            val dtSec = ((nowMs - lastEmitMs).coerceAtLeast(1000L)) / 1000.0
             val impliedSpeedKmh = (distM / 1000.0) / (dtSec / 3600.0)
 
-            // Lọc bước nhảy spike bất thường (> 130 km/h và > 45m)
-            if (impliedSpeedKmh > 130.0 && distM > 45.0) {
-                return
+            // Lọc bước nhảy bất thường CÓ TỰ PHỤC HỒI SAU 2 ĐIỂM XÁC NHẬN (không bao giờ treo GPS cả chuyến!)
+            if (impliedSpeedKmh > 140.0 && distM > 80.0) {
+                val pLat = pendingSpikeLat
+                val pLng = pendingSpikeLng
+                if (pLat != null && pLng != null && (nowMs - pendingSpikeMs) <= 25_000L) {
+                    val confirmM = haversineMeters(pLat, pLng, location.latitude, location.longitude)
+                    if (confirmM <= 260.0) {
+                        // 2 điểm liên tiếp xác nhận xe đã thực sự di chuyển đến vị trí mới
+                        pendingSpikeLat = null
+                        pendingSpikeLng = null
+                    } else {
+                        pendingSpikeLat = location.latitude
+                        pendingSpikeLng = location.longitude
+                        pendingSpikeMs = nowMs
+                        return
+                    }
+                } else {
+                    pendingSpikeLat = location.latitude
+                    pendingSpikeLng = location.longitude
+                    pendingSpikeMs = nowMs
+                    return
+                }
+            } else {
+                pendingSpikeLat = null
+                pendingSpikeLng = null
             }
 
             if (!location.hasSpeed() || location.speed <= 0.1f) {
@@ -348,11 +487,13 @@ class BackgroundGpsService : Service(), LocationListener {
         if (!isHeartbeat) {
             synchronized(tripTrailBuffer) {
                 tripTrailBuffer.add(trailPoint)
-                if (tripTrailBuffer.size > 600) {
-                    tripTrailBuffer.removeAt(0)
+                // Nén đều giữ nguyên điểm đầu & điểm cuối thay vì removeAt(0) cắt mất đầu chuyến
+                if (tripTrailBuffer.size > MAX_TRAIL_POINTS) {
+                    compactBufferKeepingEnds(tripTrailBuffer, MAX_TRAIL_POINTS - 100)
                 }
                 savedPointsCount = tripTrailBuffer.size
             }
+            persistActiveTripToPrefs()
         }
 
         val distFormatted = String.format(Locale.US, "%.2f", totalDistanceKm)
@@ -365,6 +506,160 @@ class BackgroundGpsService : Service(), LocationListener {
         ioExecutor.execute {
             uploadFixWithOfflineFallback(livePayload, trailPoint, !isHeartbeat)
         }
+
+        if (!isHeartbeat) {
+            maybeCheckpointTripRecord(force = false)
+        }
+    }
+
+    private fun compactBufferKeepingEnds(list: MutableList<JSONObject>, targetSize: Int) {
+        if (list.size <= targetSize || targetSize < 3) return
+        val compacted = ArrayList<JSONObject>(targetSize)
+        compacted.add(list.first())
+        val step = (list.size - 2).toDouble() / (targetSize - 2).toDouble()
+        for (i in 1 until targetSize - 1) {
+            val idx = (i * step).roundToInt().coerceIn(1, list.size - 2)
+            compacted.add(list[idx])
+        }
+        compacted.add(list.last())
+        list.clear()
+        list.addAll(compacted)
+    }
+
+    private fun persistActiveTripToPrefs() {
+        try {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val meta = JSONObject().apply {
+                put("busCode", currentBusCode)
+                put("tripId", currentTripId)
+                put("startedAt", tripStartedAtMs)
+                put("totalDistanceKm", totalDistanceKm)
+                put("avgSpeedKmh", avgSpeedKmh)
+                put("maxSpeedKmh", maxSpeedKmh)
+            }
+            val arr = JSONArray()
+            synchronized(tripTrailBuffer) {
+                tripTrailBuffer.forEach { arr.put(it) }
+            }
+            prefs.edit()
+                .putString(KEY_ACTIVE_META, meta.toString())
+                .putString(KEY_ACTIVE_TRAIL, arr.toString())
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun clearActiveTripPrefs() {
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_ACTIVE_META)
+                .remove(KEY_ACTIVE_TRAIL)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Tự động đẩy checkpoint vào tripRecords/{tripId} mỗi 25s hoặc mỗi 6 điểm mới để /history luôn có đủ chuyến */
+    private fun maybeCheckpointTripRecord(force: Boolean) {
+        val now = System.currentTimeMillis()
+        val snapshotTrail = synchronized(tripTrailBuffer) {
+            if (tripTrailBuffer.size < 2) return
+            if (!force && (now - lastCheckpointMs) < 25_000L && (tripTrailBuffer.size - lastCheckpointPoints) < 6) {
+                return
+            }
+            lastCheckpointMs = now
+            lastCheckpointPoints = tripTrailBuffer.size
+            tripTrailBuffer.map { JSONObject(it.toString()) }
+        }
+
+        val busCode = currentBusCode
+        val tripId = currentTripId
+        val started = tripStartedAtMs
+        val distKm = (totalDistanceKm * 100.0).roundToInt() / 100.0
+        val avgSpd = avgSpeedKmh
+        val maxSpd = maxSpeedKmh
+
+        ioExecutor.execute {
+            val record = buildTripRecordJson(
+                busCode = busCode,
+                tripId = tripId,
+                started = started,
+                ended = now,
+                distKm = distKm,
+                avgSpd = avgSpd,
+                maxSpd = maxSpd,
+                trail = snapshotTrail
+            )
+            httpJson("PUT", "$FIREBASE_RTDB_URL/tripRecords/$tripId.json", record.toString())
+        }
+    }
+
+    private fun buildTripRecordJson(
+        busCode: String,
+        tripId: String,
+        started: Long,
+        ended: Long,
+        distKm: Double,
+        avgSpd: Double,
+        maxSpd: Double,
+        trail: List<JSONObject>
+    ): JSONObject {
+        val compacted = if (trail.size > 220) {
+            val out = ArrayList<JSONObject>(220)
+            out.add(trail.first())
+            val step = (trail.size - 2).toDouble() / 218.0
+            for (i in 1 until 219) {
+                out.add(trail[(i * step).roundToInt().coerceIn(1, trail.size - 2)])
+            }
+            out.add(trail.last())
+            out
+        } else {
+            trail
+        }
+        val pathArr = JSONArray()
+        compacted.forEach { pathArr.put(it) }
+        val durationSec = ((ended - started) / 1000L).coerceAtLeast(1L)
+        val busPlate = when (busCode) {
+            "BUS-01" -> "51B-248.19"
+            "BUS-02" -> "51B-392.45"
+            "BUS-03" -> "51B-605.88"
+            "BUS-04" -> "51B-091.82"
+            "BUS-05" -> "51B-234.56"
+            else -> busCode
+        }
+        val routeName = if (busCode == "BUS-01") {
+            "Tuyến 05: Tu viện Khánh An → Trường ĐH HUTECH Khu E"
+        } else {
+            "Hành trình GPS thực tế ($busCode)"
+        }
+        return JSONObject().apply {
+            put("id", tripId)
+            put("busId", busCode.lowercase(Locale.US))
+            put("busCode", busCode)
+            put("busPlate", busPlate)
+            put("driverName", if (busCode == "BUS-01") "Nguyễn Văn Minh" else "Tài xế (App Android nền)")
+            put("routeId", if (busCode == "BUS-01") "route-khanhan-huteche" else JSONObject.NULL)
+            put("routeName", routeName)
+            put("routeColor", "#7C3AED")
+            put("shift", "morning")
+            put("startedAt", started)
+            put("endedAt", ended)
+            put("durationSec", durationSec)
+            put("totalDistanceKm", distKm)
+            put("avgSpeedKmh", avgSpd)
+            put("maxSpeedKmh", maxSpd)
+            put("pointsCount", compacted.size)
+            put("source", "real_gps")
+            put("attendanceSummary", JSONObject().apply {
+                put("total", 0)
+                put("boarded", 0)
+                put("droppedOff", 0)
+                put("absent", 0)
+            })
+            put("stopArrivals", JSONArray())
+            put("path", pathArr)
+        }
     }
 
     private fun uploadFixWithOfflineFallback(
@@ -372,10 +667,8 @@ class BackgroundGpsService : Service(), LocationListener {
         trailPoint: JSONObject,
         appendTrail: Boolean
     ) {
-        // 1. Đẩy bù hàng đợi offline (nếu có điểm từ lúc rớt 3G/4G)
         flushOfflineQueueSync()
 
-        // 2. Đẩy điểm sống lên Firebase RTDB
         val busCode = livePayload.optString("busId", currentBusCode)
         val tripId = livePayload.optString("tripId", currentTripId)
         val okLive = httpJson(
@@ -397,7 +690,6 @@ class BackgroundGpsService : Service(), LocationListener {
             statusNote = "Mất mạng tạm thời — đã lưu bộ đệm ($offlineQueueCount gói)"
             emitUiBroadcast()
         } else {
-            // 3. Đồng thời đẩy về Server API /api/gps/telemetry (không chặn nếu lỗi)
             val telemetry = JSONObject().apply {
                 put("busId", busCode.lowercase(Locale.US))
                 put("busCode", busCode)
@@ -416,6 +708,7 @@ class BackgroundGpsService : Service(), LocationListener {
 
     private fun stopAndSaveTrip() {
         isRunning = false
+        watchdogHandler.removeCallbacks(watchdogRunnable)
         try {
             locationManager?.removeUpdates(this)
         } catch (_: Exception) {
@@ -459,39 +752,20 @@ class BackgroundGpsService : Service(), LocationListener {
             }
 
             if (snapshotTrail.size >= 2) {
-                val pathArr = JSONArray()
-                snapshotTrail.forEach { pathArr.put(it) }
-                val durationSec = ((ended - started) / 1000L).coerceAtLeast(1L)
-                val record = JSONObject().apply {
-                    put("id", tripId)
-                    put("busId", busCode.lowercase(Locale.US))
-                    put("busCode", busCode)
-                    put("busPlate", if (busCode == "BUS-01") "51B-248.19" else busCode)
-                    put("driverName", "Tài xế (App Android nền)")
-                    put("routeId", if (busCode == "BUS-01") "route-khanhan-huteche" else JSONObject.NULL)
-                    put("routeName", "Hành trình GPS thực tế ($busCode)")
-                    put("routeColor", "#7C3AED")
-                    put("shift", "morning")
-                    put("startedAt", started)
-                    put("endedAt", ended)
-                    put("durationSec", durationSec)
-                    put("totalDistanceKm", distKm)
-                    put("avgSpeedKmh", avgSpd)
-                    put("maxSpeedKmh", maxSpd)
-                    put("pointsCount", snapshotTrail.size)
-                    put("source", "real_gps")
-                    put("attendanceSummary", JSONObject().apply {
-                        put("total", 0)
-                        put("boarded", 0)
-                        put("droppedOff", 0)
-                        put("absent", 0)
-                    })
-                    put("stopArrivals", JSONArray())
-                    put("path", pathArr)
-                }
+                val record = buildTripRecordJson(
+                    busCode = busCode,
+                    tripId = tripId,
+                    started = started,
+                    ended = ended,
+                    distKm = distKm,
+                    avgSpd = avgSpd,
+                    maxSpd = maxSpd,
+                    trail = snapshotTrail
+                )
                 httpJson("PUT", "$FIREBASE_RTDB_URL/tripRecords/$tripId.json", record.toString())
             }
 
+            clearActiveTripPrefs()
             statusNote = "Đã lưu xong chuyến ($distKm km • ${snapshotTrail.size} điểm)"
             emitUiBroadcast()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -516,7 +790,7 @@ class BackgroundGpsService : Service(), LocationListener {
             put("append", appendTrail)
         }
         arr.put(item)
-        while (arr.length() > 300) {
+        while (arr.length() > 600) {
             arr.remove(0)
         }
         offlineQueueCount = arr.length()

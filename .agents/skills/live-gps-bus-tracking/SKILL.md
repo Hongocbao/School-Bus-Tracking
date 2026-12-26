@@ -6,10 +6,12 @@ description: Use when building, editing, or debugging real-time GPS tracking bet
 # Live GPS Bus Tracking Skill
 
 ## Architecture Rules
-- **Two distinct routes:**
-  - `/driver`: Mobile-first GPS broadcaster simulating a school bus (supports real device GPS + mock simulation toggle).
-  - `/track`: Real-time viewer map subscribing to live bus coordinates (supports `?bus=<busId>` query param).
-- **HTTPS Requirement:** Geolocation API requires HTTPS on mobile browsers. Always prepare the app for HTTPS deployment (e.g., Vercel) and show a clear Vietnamese warning if accessed on insecure `http://` (excluding `localhost`).
+- **Two distinct routes + Native Android Lock-Screen Companion:**
+  - `/driver`: Mobile-first GPS broadcaster simulating a school bus (supports real device GPS + mock simulation toggle + OLED Battery Saver HUD).
+  - `/track`: Real-time viewer map subscribing to live bus coordinates (supports `?bus=<busId>` query param) and snapping live trails to real OSM streets via OSRM.
+  - `/history`: Trip history & replay backed by `tripRecords/{tripId}` with automatic OSRM road snapping (`match/v1/driving` radius `30m` + `route/v1/driving` fallback).
+  - `android-driver-app` (`/downloads/school-bus-driver.apk`): Native Android Foreground Location Service + `PARTIAL_WAKE_LOCK` for guaranteed 30–60+ minute GPS tracking even when the phone screen is locked/off in a pocket.
+- **HTTPS Requirement:** Geolocation API requires HTTPS on mobile browsers. Always prepare the app for HTTPS deployment (Cloudflare Workers / Vercel) and show a clear Vietnamese warning if accessed on insecure `http://` (excluding `localhost`).
 
 ## GPS Payload Schema
 Write live updates to `buses/{busId}/live` and append trail points to `buses/{busId}/history/{tripId}`:
@@ -28,8 +30,25 @@ Write live updates to `buses/{busId}/live` and append trail points to `buses/{bu
 }
 ```
 
-## Field GPS Reliability Rules
-- **Noise Filtering:** Reject fixes with `accuracy > 65m` or unrealistic jumps (`> 130 km/h`). Suppress stationary jitter (`< 4m` while speed `< 2 km/h`) while still sending periodic heartbeats every `8s` so `/track` keeps signal alive.
-- **Screen Wake Lock:** Acquire `navigator.wakeLock.request('screen')` while broadcasting GPS on mobile and automatically re-acquire on `visibilitychange`.
-- **Signal Loss Detection:** On `/track`, display a warning when `Date.now() - updatedAt > 15s` and a high-visibility signal loss alert when `> 30s`.
-- **Live Trail & Dynamic ETA:** Render the actual driven trail from `buses/{busId}/history/{tripId}` and compute real-time distance/ETA to a selectable route stop, viewer's current location, or map-picked target point.
+## Field GPS Reliability Rules (Mandatory for 30–60+ Min Road Tests)
+1. **Anti-Deadlock Noise Filtering (`GpsNoiseFilter` & `BackgroundGpsService`):**
+   - Accept fixes up to `accuracy <= 120m` (in dense urban areas / under trees / overpasses, AGPS routinely reports `40–100m`). If no fix has been accepted for `> 15s`, allow coarse fixes up to `250m` so tracking never freezes blind.
+   - Always calculate elapsed time `dtSec` using wall-clock time (`Date.now()`) rather than relying solely on `position.timestamp` (which some Android devices freeze or skew).
+   - **2-Fix Spike Recovery:** When a jump exceeds `140 km/h` and `80m`, store it as `pendingSpike` instead of rejecting forever. If the next fix lands within `250m` of `pendingSpike`, immediately confirm the vehicle truly moved there (e.g., after an overpass or screen unlock) and reset the anchor.
+   - **Never poison anchor with stale `getLastKnownLocation`:** On Android native service, ignore `getLastKnownLocation` older than `30s`.
+   - Suppress stationary jitter (`< 4m` while speed `< 2.2 km/h`) while still sending periodic heartbeats every `8s` so `/track` keeps signal alive.
+2. **Watchdog & `watchPosition` Self-Healing (Web `/driver`):**
+   - Mobile browsers (Android Chrome / iOS Safari) silently freeze `navigator.geolocation.watchPosition` after `TIMEOUT`, brief backgrounding, or screen dim.
+   - Run a 6-second watchdog timer while GPS is active: if no fix arrived in `> 10s`, actively poll `getCurrentPosition()`; if stale `> 20s` or after `TIMEOUT`, `clearWatch` and re-register `watchPosition`.
+   - Acquire `navigator.wakeLock.request('screen')` + offer OLED Battery Saver HUD, re-acquire on `visibilitychange`, and clearly warn mobile browser users not to lock the hardware screen (directing them to `school-bus-driver.apk` for lock-screen pocket tracking).
+3. **Continuous Auto-Checkpoint to `/history` (`tripRecords/{tripId}`):**
+   - **Never wait until the final "Kết thúc chuyến" tap to write `tripRecords/{tripId}`!**
+   - Auto-checkpoint the running trip to `tripRecords/{tripId}` every `20–25s` (or every `5–6` new moving points) using the same `tripId` (idempotent upsert) on **both** Web `/driver` and Android `.apk`.
+   - Never slice/drop the start of long trips (`slice(-600)` or `removeAt(0)`): retain up to `1200–1800` points and evenly downsample preserving start + end points.
+   - On Android `.apk`, persist the active trip trail buffer to `SharedPreferences` so OS restarts never lose the journey.
+4. **Accurate Source Tagging & Remote Trail Merge on Trip End:**
+   - Before finalizing `endTrip` / `saveTripSnapshot`, fetch & merge remote `buses/{busId}/history/{tripId}` from Firebase RTDB with local trail points (never overwrite local trail with `[]` when offline) and capture a final destination GPS fix if GPS is active.
+   - Only tag `source: 'simulated'` when the GPS simulator is actually running for that bus; real road drives must ALWAYS remain `source: 'real_gps'` even if the browser tab reloaded mid-trip.
+5. **Signal Loss Detection & Road Snapping:**
+   - On `/track`, display a warning when `Date.now() - updatedAt > 15s` and a high-visibility signal loss alert when `> 30s`.
+   - Snap live and historical GPS trails to real OSM roads using OSRM `match/v1/driving` with `radiuses=30` (never `>= 50`, which returns `400 TooBig` on public OSRM) with automatic fallback to `route/v1/driving`.

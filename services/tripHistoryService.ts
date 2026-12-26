@@ -1,6 +1,11 @@
 import { onValue, ref, remove, set } from 'firebase/database';
 import { MOCK_BUSES, MOCK_ROUTES, MOCK_STOPS, MOCK_STUDENTS } from '@/data/mock';
-import { getFirebaseDatabase, isFirebaseConfigured, stripUndefinedDeep } from '@/lib/firebase';
+import {
+  firebaseDatabaseUrl,
+  getFirebaseDatabase,
+  isFirebaseConfigured,
+  stripUndefinedDeep,
+} from '@/lib/firebase';
 import {
   Bus,
   BusRoute,
@@ -427,27 +432,43 @@ class TripHistoryService {
     };
   }
 
-  /** Lưu một chuyến xe vừa hoàn thành vào LocalStorage, BroadcastChannel và Firebase RTDB */
+  /** Lưu một chuyến xe (hoặc auto-checkpoint định kỳ) vào LocalStorage, BroadcastChannel và Firebase RTDB */
   public async saveTrip(record: CompletedTripRecord): Promise<CompletedTripRecord> {
     this.ensureInitialized();
-    this.trips = mergeTripsList([record], this.trips);
+    const clean = stripUndefinedDeep(record);
+    this.trips = mergeTripsList([clean], this.trips);
     this.persistLocal();
     this.notifyListeners();
     this.broadcast();
 
     const db = getFirebaseDatabase();
+    let synced = false;
     if (db) {
       try {
-        await set(
-          ref(db, `tripRecords/${record.id}`),
-          stripUndefinedDeep(record)
+        await set(ref(db, `tripRecords/${clean.id}`), clean);
+        synced = true;
+      } catch {
+        synced = false;
+      }
+    }
+
+    // Fallback sang REST PUT nếu WebSocket Firebase vừa tỉnh từ chế độ ngủ của điện thoại
+    if (!synced && isFirebaseConfigured && firebaseDatabaseUrl) {
+      try {
+        await fetch(
+          `${firebaseDatabaseUrl}/tripRecords/${encodeURIComponent(clean.id)}.json`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(clean),
+          }
         );
       } catch {
         // Không chặn thao tác người dùng nếu mất mạng tạm thời
       }
     }
 
-    return record;
+    return clean;
   }
 
   /** Xóa bản ghi chuyến đi (dành cho Quản trị viên) */

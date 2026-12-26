@@ -1,4 +1,5 @@
 import {
+  get,
   limitToLast,
   onValue,
   push,
@@ -7,7 +8,12 @@ import {
   remove,
   set,
 } from 'firebase/database';
-import { getFirebaseDatabase, isFirebaseConfigured } from '@/lib/firebase';
+import {
+  firebaseDatabaseUrl,
+  getFirebaseDatabase,
+  isFirebaseConfigured,
+  stripUndefinedDeep,
+} from '@/lib/firebase';
 import {
   GpsFilterStats,
   GpsTrailPoint,
@@ -20,8 +26,43 @@ const LIVE_STORAGE_PREFIX = 'school_bus_live_gps_';
 const HISTORY_STORAGE_PREFIX = 'school_bus_gps_history_';
 const OFFLINE_QUEUE_STORAGE_KEY = 'school_bus_offline_gps_queue_v1';
 const LIVE_BROADCAST_CHANNEL = 'school_bus_live_gps_channel_v1';
-const MAX_LOCAL_TRAIL_POINTS = 600;
-const MAX_OFFLINE_QUEUE = 180;
+const MAX_LOCAL_TRAIL_POINTS = 1800;
+const MAX_OFFLINE_QUEUE = 600;
+
+/** Nén đều chuỗi điểm GPS khi vượt quá ngưỡng, luôn giữ trọn điểm xuất phát & điểm cuối (không cắt đầu chuyến!) */
+function downsampleTrailKeepEnds(
+  points: GpsTrailPoint[],
+  maxPoints = MAX_LOCAL_TRAIL_POINTS
+): GpsTrailPoint[] {
+  if (points.length <= maxPoints) return points;
+  const out: GpsTrailPoint[] = [points[0]];
+  const step = (points.length - 2) / (maxPoints - 2);
+  for (let i = 1; i < maxPoints - 1; i++) {
+    out.push(points[Math.min(points.length - 2, Math.round(i * step))]);
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+/** Gộp 2 danh sách điểm GPS (local + Firebase), loại trùng theo mốc thời gian + tọa độ */
+export function mergeTrailPoints(
+  primary: GpsTrailPoint[],
+  secondary: GpsTrailPoint[]
+): GpsTrailPoint[] {
+  const map = new Map<string, GpsTrailPoint>();
+  const add = (pt: GpsTrailPoint) => {
+    if (!pt || !Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) return;
+    const ts = Number.isFinite(pt.updatedAt) ? pt.updatedAt : Date.now();
+    const key = `${Math.round(ts / 500)}:${pt.lat.toFixed(5)}:${pt.lng.toFixed(5)}`;
+    map.set(key, { ...pt, updatedAt: ts });
+  };
+  secondary.forEach(add);
+  primary.forEach(add);
+  const sorted = Array.from(map.values()).sort(
+    (a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0)
+  );
+  return downsampleTrailKeepEnds(sorted, MAX_LOCAL_TRAIL_POINTS);
+}
 
 interface QueuedGpsUpload {
   busCode: string;
@@ -124,6 +165,13 @@ export class GpsNoiseFilter {
     timestamp: number;
   } | null = null;
 
+  /** Lưu tạm ứng viên bước nhảy xa để xác nhận sau 2 điểm liên tiếp (chống treo lọc sau hầm/cầu vượt/tắt màn hình) */
+  private pendingSpike: {
+    lat: number;
+    lng: number;
+    timestamp: number;
+  } | null = null;
+
   private lastEmitTimestamp = 0;
 
   private stats: GpsFilterStats = {
@@ -146,6 +194,7 @@ export class GpsNoiseFilter {
 
   public reset() {
     this.lastAccepted = null;
+    this.pendingSpike = null;
     this.lastEmitTimestamp = 0;
     this.stats = {
       totalReceived: 0,
@@ -162,17 +211,25 @@ export class GpsNoiseFilter {
   }
 
   public process(fix: RawGpsFix): GpsFilterResult {
-    const maxAcc = this.options.maxAccuracyMeters ?? 65;
+    // 120m phù hợp AGPS di động 3G/4G dưới cây/nhà cao tầng; nếu quá 15s chưa có điểm nào vẫn chấp nhận tới 250m
+    const maxAcc = this.options.maxAccuracyMeters ?? 120;
     const minMoveM = this.options.minMoveMeters ?? 4;
-    const maxSpd = this.options.maxSpeedKmh ?? 130;
+    const maxSpd = this.options.maxSpeedKmh ?? 140;
     const heartbeatMs = this.options.heartbeatIntervalMs ?? 8000;
 
     this.stats.totalReceived += 1;
 
+    // Dùng đồng hồ thực (wall-clock) chống lỗi timestamp bị kẹt trên một số máy Android
+    const now = Date.now();
+    const staleForSec = this.lastAccepted
+      ? (now - this.lastAccepted.timestamp) / 1000
+      : 0;
+    const effectiveMaxAcc = staleForSec >= 15 ? Math.max(maxAcc, 250) : maxAcc;
+
     // 1. Lọc điểm sai số quá lớn (nhiễu tín hiệu trong nhà / dưới gầm cầu)
-    if (fix.accuracy > maxAcc && this.lastAccepted !== null) {
+    if (fix.accuracy > effectiveMaxAcc && this.lastAccepted !== null) {
       this.stats.rejectedAccuracy += 1;
-      const reason = `Bỏ qua điểm nhiễu (sai số ±${Math.round(fix.accuracy)}m > ${maxAcc}m)`;
+      const reason = `Bỏ qua điểm nhiễu (sai số ±${Math.round(fix.accuracy)}m > ${effectiveMaxAcc}m)`;
       this.stats.lastRejectReason = reason;
       return {
         accepted: false,
@@ -186,8 +243,6 @@ export class GpsNoiseFilter {
         stats: this.getStats(),
       };
     }
-
-    const now = fix.timestamp || Date.now();
 
     // Điểm đầu tiên luôn được chấp nhận để khởi tạo vị trí
     if (!this.lastAccepted) {
@@ -207,6 +262,7 @@ export class GpsNoiseFilter {
         heading: initialHeading,
         timestamp: now,
       };
+      this.pendingSpike = null;
       this.lastEmitTimestamp = now;
       this.stats.acceptedCount += 1;
       this.stats.lastRejectReason = null;
@@ -229,31 +285,63 @@ export class GpsNoiseFilter {
       { lat: fix.lat, lng: fix.lng }
     );
     const distMeters = distKm * 1000;
-    const dtSec = Math.max(0.5, (now - this.lastAccepted.timestamp) / 1000);
+    const dtSec = Math.max(1.0, (now - this.lastAccepted.timestamp) / 1000);
     const impliedSpeedKmh = (distKm / dtSec) * 3600;
 
-    // 2. Lọc bước nhảy bất thường (GPS teleport spike)
-    if (impliedSpeedKmh > maxSpd && distMeters > 45) {
-      this.stats.rejectedSpike += 1;
-      const reason = `Lọc nhảy tọa độ bất thường (${Math.round(impliedSpeedKmh)} km/h)`;
-      this.stats.lastRejectReason = reason;
-      return {
-        accepted: false,
-        isHeartbeat: false,
-        reason,
-        lat: this.lastAccepted.lat,
-        lng: this.lastAccepted.lng,
-        speedKmh: this.lastAccepted.speedKmh,
-        heading: this.lastAccepted.heading,
-        accuracy: Math.round(fix.accuracy),
-        stats: this.getStats(),
-      };
+    // 2. Lọc bước nhảy bất thường CÓ TỰ KHÔI PHỤC SAU 2 ĐIỂM XÁC NHẬN (không bao giờ khóa chết GPS cả chuyến!)
+    if (impliedSpeedKmh > maxSpd && distMeters > 80) {
+      if (this.pendingSpike) {
+        const confirmDistM =
+          haversineDistanceKm(
+            { lat: this.pendingSpike.lat, lng: this.pendingSpike.lng },
+            { lat: fix.lat, lng: fix.lng }
+          ) * 1000;
+        const confirmDtSec = (now - this.pendingSpike.timestamp) / 1000;
+        if (confirmDistM <= 260 && confirmDtSec <= 25) {
+          // 2 điểm liên tiếp xác nhận xe thực sự đã di chuyển đến vị trí mới -> mở khóa & chấp nhận ngay
+          this.pendingSpike = null;
+        } else {
+          this.pendingSpike = { lat: fix.lat, lng: fix.lng, timestamp: now };
+          this.stats.rejectedSpike += 1;
+          const reason = `Đang xác minh bước nhảy GPS (${Math.round(distMeters)}m)`;
+          this.stats.lastRejectReason = reason;
+          return {
+            accepted: false,
+            isHeartbeat: false,
+            reason,
+            lat: this.lastAccepted.lat,
+            lng: this.lastAccepted.lng,
+            speedKmh: this.lastAccepted.speedKmh,
+            heading: this.lastAccepted.heading,
+            accuracy: Math.round(fix.accuracy),
+            stats: this.getStats(),
+          };
+        }
+      } else {
+        this.pendingSpike = { lat: fix.lat, lng: fix.lng, timestamp: now };
+        this.stats.rejectedSpike += 1;
+        const reason = `Lọc nhảy tọa độ bất thường (${Math.round(impliedSpeedKmh)} km/h — chờ điểm kế xác nhận)`;
+        this.stats.lastRejectReason = reason;
+        return {
+          accepted: false,
+          isHeartbeat: false,
+          reason,
+          lat: this.lastAccepted.lat,
+          lng: this.lastAccepted.lng,
+          speedKmh: this.lastAccepted.speedKmh,
+          heading: this.lastAccepted.heading,
+          accuracy: Math.round(fix.accuracy),
+          stats: this.getStats(),
+        };
+      }
+    } else {
+      this.pendingSpike = null;
     }
 
     const rawSpeedKmh =
       fix.speedMs !== null && fix.speedMs >= 0
         ? fix.speedMs * 3.6
-        : impliedSpeedKmh;
+        : Math.min(maxSpd, impliedSpeedKmh);
 
     // 3. Lọc rung lắc khi xe dừng đèn đỏ / đón học sinh (< 4m & tốc độ < 2 km/h)
     if (distMeters < minMoveM && rawSpeedKmh < 2.2) {
@@ -414,11 +502,14 @@ class LiveGpsService {
     for (let i = 0; i < queue.length; i++) {
       const item = queue[i];
       try {
-        await set(ref(db, `buses/${item.busCode}/live`), item.payload);
+        await set(
+          ref(db, `buses/${item.busCode}/live`),
+          stripUndefinedDeep(item.payload)
+        );
         if (item.appendTrail) {
           await push(
             ref(db, `buses/${item.busCode}/history/${item.payload.tripId}`),
-            item.trailPoint
+            stripUndefinedDeep(item.trailPoint)
           );
         }
         flushed += 1;
@@ -486,10 +577,13 @@ class LiveGpsService {
       updatedAt: normalized.updatedAt,
     };
 
-    // 1. Lưu cache cục bộ & phát sang các tab đang mở
+    // 1. Lưu cache cục bộ & phát sang các tab đang mở (nén đều giữ đầu-cuối, không cắt mất đoạn đầu chuyến 30-60p)
     let nextTrail = this.getLocalTrail(busCode, normalized.tripId);
     if (appendTrail) {
-      nextTrail = [...nextTrail, trailPoint].slice(-MAX_LOCAL_TRAIL_POINTS);
+      nextTrail = downsampleTrailKeepEnds(
+        [...nextTrail, trailPoint],
+        MAX_LOCAL_TRAIL_POINTS
+      );
     }
 
     if (typeof window !== 'undefined') {
@@ -537,11 +631,11 @@ class LiveGpsService {
         if (this.getOfflineQueueCount() > 0) {
           await this.flushOfflineQueue();
         }
-        await set(ref(db, `buses/${busCode}/live`), normalized);
+        await set(ref(db, `buses/${busCode}/live`), stripUndefinedDeep(normalized));
         if (appendTrail) {
           await push(
             ref(db, `buses/${busCode}/history/${normalized.tripId}`),
-            trailPoint
+            stripUndefinedDeep(trailPoint)
           );
         }
       } catch {
@@ -635,6 +729,77 @@ class LiveGpsService {
     };
   }
 
+  /**
+   * Tải toàn bộ vệt GPS của một chuyến từ Firebase RTDB (REST + SDK) và gộp với cache cục bộ.
+   * Đảm bảo khi Kết thúc chuyến / Lưu lịch sử sau 30 phút (hoặc sau khi trình duyệt reload),
+   * không bao giờ bị mất các điểm đã đẩy lên máy chủ trước đó.
+   */
+  public async fetchRemoteHistory(
+    busIdOrCode: string,
+    tripId: string
+  ): Promise<GpsTrailPoint[]> {
+    const busCode = toLiveBusCode(busIdOrCode);
+    const local = this.getLocalTrail(busCode, tripId);
+    if (!tripId || !isFirebaseConfigured) return local;
+
+    let remote: GpsTrailPoint[] = [];
+
+    if (firebaseDatabaseUrl) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(
+          `${firebaseDatabaseUrl}/buses/${encodeURIComponent(
+            busCode
+          )}/history/${encodeURIComponent(tripId)}.json`,
+          { cache: 'no-store', signal: controller.signal }
+        );
+        if (res.ok) {
+          const val = (await res.json()) as Record<string, GpsTrailPoint> | null;
+          if (val && typeof val === 'object') {
+            remote = Object.values(val).filter(
+              (p) => typeof p?.lat === 'number' && typeof p?.lng === 'number'
+            );
+          }
+        }
+      } catch {
+        // Fallback sang SDK get() bên dưới
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (remote.length === 0) {
+      const db = getFirebaseDatabase();
+      if (db) {
+        try {
+          const snap = await get(ref(db, `buses/${busCode}/history/${tripId}`));
+          const val = snap.val() as Record<string, GpsTrailPoint> | null;
+          if (val && typeof val === 'object') {
+            remote = Object.values(val).filter(
+              (p) => typeof p?.lat === 'number' && typeof p?.lng === 'number'
+            );
+          }
+        } catch {
+          // Giữ local nếu offline
+        }
+      }
+    }
+
+    const merged = mergeTrailPoints(remote, local);
+    if (typeof window !== 'undefined' && merged.length > 0) {
+      try {
+        window.localStorage.setItem(
+          `${HISTORY_STORAGE_PREFIX}${busCode}_${tripId}`,
+          JSON.stringify(merged)
+        );
+      } catch {
+        // ignore quota
+      }
+    }
+    return merged;
+  }
+
   /** Đăng ký lắng nghe vệt đường đi tại buses/{busId}/history/{tripId} */
   public subscribeHistory(
     busIdOrCode: string,
@@ -666,16 +831,19 @@ class LiveGpsService {
       );
       unsubFirebase = onValue(historyQuery, (snap) => {
         const val = snap.val() as Record<string, GpsTrailPoint> | null;
+        const localNow = this.getLocalTrail(busCode, tripId);
         if (!val) {
-          callback([]);
+          // Không xóa trắng vệt cục bộ nếu Firebase chưa kịp nhận điểm offline
+          callback(localNow);
           return;
         }
-        const points = Object.values(val)
+        const remotePoints = Object.values(val)
           .filter(
             (p) => typeof p?.lat === 'number' && typeof p?.lng === 'number'
           )
           .sort((a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0));
-        callback(points);
+        const merged = mergeTrailPoints(remotePoints, localNow);
+        callback(merged);
       });
     }
 
