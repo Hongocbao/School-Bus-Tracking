@@ -29,8 +29,9 @@ import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
 import {
   callService,
+  fetchLiveRtcConfig,
+  getCallDeviceId,
   isVoiceCallSupported,
-  RTC_ICE_CONFIG,
   VoiceCallRecord,
 } from '@/services/callService';
 import { isFirebaseConfigured } from '@/lib/firebase';
@@ -100,13 +101,22 @@ function playSoftTone(freq = 580, durationMs = 110) {
   }
 }
 
+// File WAV im lặng 44 byte để mồi mở khóa thẻ <audio> ngay trong thao tác chạm của người dùng (Safari iOS & Android Chrome)
+const SILENT_WAV_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+function scaleAudioLevel(rawLevel: number): number {
+  if (!Number.isFinite(rawLevel) || rawLevel <= 0.0005) return 0;
+  return Math.min(100, Math.round(Math.pow(Math.min(1, rawLevel), 0.55) * 145));
+}
+
 export function VoiceCallProvider({
   children,
 }: {
   children: React.ReactNode;
 }) {
   const { session } = useAuth();
-  const { pushToast } = useTracking();
+  const { snapshot, pushToast } = useTracking();
 
   // Sheet liên hệ nghe gọi nhanh (SIM + WebRTC + SMS + Zalo + Copy)
   const [sheetTarget, setSheetTarget] = useState<CallTargetInfo | null>(null);
@@ -141,6 +151,10 @@ export function VoiceCallProvider({
   const disconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const meterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const meterCtxRef = useRef<AudioContext | null>(null);
+  const prevAudioEnergyRef = useRef<{ energy: number; duration: number } | null>(
+    null
+  );
+  const speakerMutedRef = useRef(false);
   const activeCallIdRef = useRef<string | null>(null);
 
   const stopAudioMeters = useCallback(() => {
@@ -152,86 +166,176 @@ export function VoiceCallProvider({
       void meterCtxRef.current.close().catch(() => undefined);
       meterCtxRef.current = null;
     }
+    prevAudioEnergyRef.current = null;
     setLocalAudioLevel(0);
     setRemoteAudioLevel(0);
   }, []);
 
-  /** Đo biên độ sóng âm thanh thực tế của Mic & Loa đối phương (KHÔNG nối ra loa để giữ nguyên khử vọng AEC) */
+  /**
+   * Mồi mở khóa thẻ <audio> ngay bên trong sự kiện click của người dùng (trước mọi lệnh await).
+   * Bắt buộc để Safari iOS & Chrome Android cho phép tự phát tiếng khi remote track tới sau vài giây.
+   */
+  const primeRemoteAudioElement = useCallback(() => {
+    const audioEl = remoteAudioRef.current;
+    if (!audioEl) return;
+    try {
+      audioEl.muted = false;
+      audioEl.volume = 1;
+      if (!audioEl.srcObject) {
+        audioEl.src = SILENT_WAV_URI;
+        void audioEl.play().catch(() => undefined);
+      }
+    } catch {
+      // Bỏ qua nếu trình duyệt hạn chế
+    }
+  }, []);
+
+  /**
+   * Đo mức sóng thực tế của Mic & Tiếng đối phương bằng WebRTC getStats() (`inbound-rtp` & `media-source`).
+   * KHÔNG nối remoteStream qua AudioContext (tránh lỗi 0% trên Chrome và tránh xung đột AEC/loa trên iOS).
+   */
   const startAudioMeters = useCallback(
-    (localStream: MediaStream | null, remoteStream: MediaStream | null) => {
+    (localStream: MediaStream | null, pc: RTCPeerConnection | null) => {
       stopAudioMeters();
       if (typeof window === 'undefined') return;
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext })
-            .webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        if (ctx.state === 'suspended') {
-          void ctx.resume().catch(() => undefined);
-        }
-        meterCtxRef.current = ctx;
 
-        let localAnalyser: AnalyserNode | null = null;
-        let remoteAnalyser: AnalyserNode | null = null;
+      let localAnalyser: AnalyserNode | null = null;
+      const bufL = new Uint8Array(128);
 
-        if (localStream && localStream.getAudioTracks().length > 0) {
-          const src = ctx.createMediaStreamSource(localStream);
-          localAnalyser = ctx.createAnalyser();
-          localAnalyser.fftSize = 256;
-          src.connect(localAnalyser);
-        }
-
-        if (remoteStream && remoteStream.getAudioTracks().length > 0) {
-          const src = ctx.createMediaStreamSource(remoteStream);
-          remoteAnalyser = ctx.createAnalyser();
-          remoteAnalyser.fftSize = 256;
-          src.connect(remoteAnalyser);
-        }
-
-        const bufL = new Uint8Array(128);
-        const bufR = new Uint8Array(128);
-
-        meterTimerRef.current = setInterval(() => {
-          if (localAnalyser) {
-            localAnalyser.getByteTimeDomainData(bufL);
-            let peak = 0;
-            for (let i = 0; i < bufL.length; i++) {
-              const v = Math.abs(bufL[i] - 128);
-              if (v > peak) peak = v;
+      // Dùng localAnalyser cho mic trong lúc đang đổ chuông trước khi có media-source stats
+      if (localStream && localStream.getAudioTracks().length > 0) {
+        try {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext })
+              .webkitAudioContext;
+          if (AudioCtx) {
+            const ctx = new AudioCtx();
+            if (ctx.state === 'suspended') {
+              void ctx.resume().catch(() => undefined);
             }
-            setLocalAudioLevel(Math.min(100, Math.round((peak / 48) * 100)));
+            meterCtxRef.current = ctx;
+            const src = ctx.createMediaStreamSource(localStream);
+            localAnalyser = ctx.createAnalyser();
+            localAnalyser.fftSize = 256;
+            src.connect(localAnalyser);
           }
-          if (remoteAnalyser) {
-            remoteAnalyser.getByteTimeDomainData(bufR);
-            let peak = 0;
-            for (let i = 0; i < bufR.length; i++) {
-              const v = Math.abs(bufR[i] - 128);
-              if (v > peak) peak = v;
-            }
-            setRemoteAudioLevel(Math.min(100, Math.round((peak / 48) * 100)));
-          }
-        }, 180);
-      } catch {
-        // Không ảnh hưởng luồng nghe gọi chính nếu trình duyệt hạn chế AudioContext
+        } catch {
+          // Không ảnh hưởng luồng nghe gọi chính
+        }
       }
+
+      meterTimerRef.current = setInterval(() => {
+        let localPct: number | null = null;
+
+        if (localAnalyser) {
+          localAnalyser.getByteTimeDomainData(bufL);
+          let peak = 0;
+          for (let i = 0; i < bufL.length; i++) {
+            const v = Math.abs(bufL[i] - 128);
+            if (v > peak) peak = v;
+          }
+          localPct = Math.min(100, Math.round((peak / 44) * 100));
+        }
+
+        if (!pc || pc.connectionState === 'closed') {
+          if (localPct !== null) setLocalAudioLevel(localPct);
+          return;
+        }
+
+        void pc
+          .getStats()
+          .then((stats) => {
+            let statsLocalLevel: number | null = null;
+            let statsRemoteLevel: number | null = null;
+            let selectedLocalCandId: string | null = null;
+            const localCandTypes = new Map<string, string>();
+
+            stats.forEach((rawReport) => {
+              const r = rawReport as Record<string, unknown>;
+              if (r.type === 'local-candidate' && typeof r.id === 'string') {
+                localCandTypes.set(r.id, String(r.candidateType ?? ''));
+              }
+              if (
+                r.type === 'candidate-pair' &&
+                (r.selected === true || r.nominated === true) &&
+                r.state === 'succeeded' &&
+                typeof r.localCandidateId === 'string'
+              ) {
+                selectedLocalCandId = r.localCandidateId;
+              }
+              if (r.type === 'media-source' && r.kind === 'audio') {
+                if (typeof r.audioLevel === 'number') {
+                  statsLocalLevel = scaleAudioLevel(r.audioLevel);
+                }
+              }
+              if (r.type === 'inbound-rtp' && r.kind === 'audio') {
+                if (typeof r.audioLevel === 'number') {
+                  statsRemoteLevel = scaleAudioLevel(r.audioLevel);
+                } else if (
+                  typeof r.totalAudioEnergy === 'number' &&
+                  typeof r.totalSamplesDuration === 'number'
+                ) {
+                  const prev = prevAudioEnergyRef.current;
+                  if (prev && r.totalSamplesDuration > prev.duration) {
+                    const dE = Math.max(0, r.totalAudioEnergy - prev.energy);
+                    const dT = r.totalSamplesDuration - prev.duration;
+                    const rms = Math.sqrt(dE / dT);
+                    statsRemoteLevel = scaleAudioLevel(rms);
+                  }
+                  prevAudioEnergyRef.current = {
+                    energy: r.totalAudioEnergy,
+                    duration: r.totalSamplesDuration,
+                  };
+                }
+              }
+            });
+
+            if (statsLocalLevel !== null) {
+              setLocalAudioLevel(statsLocalLevel);
+            } else if (localPct !== null) {
+              setLocalAudioLevel(localPct);
+            }
+
+            if (statsRemoteLevel !== null) {
+              setRemoteAudioLevel(statsRemoteLevel);
+            }
+
+            if (selectedLocalCandId) {
+              const candType = localCandTypes.get(selectedLocalCandId);
+              if (candType === 'relay') {
+                setIceStatusText('Âm thanh HD • TURN Relay (4G/Wi-Fi)');
+              } else if (candType === 'srflx' || candType === 'prflx') {
+                setIceStatusText('Âm thanh HD • STUN P2P');
+              } else if (candType === 'host') {
+                setIceStatusText('Âm thanh HD • Kết nối trực tiếp');
+              }
+            }
+          })
+          .catch(() => {
+            if (localPct !== null) setLocalAudioLevel(localPct);
+          });
+      }, 200);
     },
     [stopAudioMeters]
   );
 
   /** Cố gắng phát âm thanh ra loa — nếu trình duyệt di động chặn autoplay sẽ bật nút 1 chạm Bật loa */
-  const ensureRemoteAudioPlaying = useCallback(async () => {
+  const ensureRemoteAudioPlaying = useCallback(async (forceNewStream?: MediaStream) => {
     const audioEl = remoteAudioRef.current;
-    const stream = remoteStreamRef.current;
-    if (!audioEl) return;
+    const stream = forceNewStream ?? remoteStreamRef.current;
+    if (!audioEl || !stream) return;
 
-    if (stream && audioEl.srcObject !== stream) {
+    if (audioEl.hasAttribute('src')) {
+      audioEl.removeAttribute('src');
+    }
+    if (audioEl.srcObject !== stream) {
       audioEl.srcObject = stream;
     }
-    audioEl.muted = false;
-    audioEl.volume = 1;
-    setSpeakerMuted(false);
+    if (!speakerMutedRef.current) {
+      audioEl.muted = false;
+      audioEl.volume = 1;
+    }
 
     try {
       await audioEl.play();
@@ -299,8 +403,10 @@ export function VoiceCallProvider({
     if (remoteAudioRef.current) {
       remoteAudioRef.current.pause();
       remoteAudioRef.current.srcObject = null;
+      remoteAudioRef.current.removeAttribute('src');
     }
 
+    speakerMutedRef.current = false;
     activeCallIdRef.current = null;
     setActiveCall(null);
     setCallStage('idle');
@@ -335,11 +441,15 @@ export function VoiceCallProvider({
       setIncomingCall(null);
       return;
     }
+    const driverPhoneFallback =
+      session.role === 'driver' && session.busId
+        ? snapshot.buses.find((b) => b.id === session.busId)?.driverPhone ?? null
+        : null;
     const unsub = callService.subscribeIncomingCalls(
       {
         role: session.role,
         busId: session.busId,
-        phone: session.parentPhone,
+        phone: session.parentPhone ?? driverPhoneFallback,
       },
       (call) => {
         if (activeCallIdRef.current) {
@@ -350,7 +460,7 @@ export function VoiceCallProvider({
       }
     );
     return () => unsub();
-  }, [session]);
+  }, [session, snapshot.buses]);
 
   const endActiveCall = useCallback(
     async (nextStatus: 'ended' | 'missed' = 'ended') => {
@@ -365,35 +475,35 @@ export function VoiceCallProvider({
 
   /** Gắn listener media & trạng thái ICE chuẩn xác cho cả Caller và Callee */
   const attachPeerHandlers = useCallback(
-    (pc: RTCPeerConnection, localStream: MediaStream) => {
-      const remoteStream = new MediaStream();
-      remoteStreamRef.current = remoteStream;
-
-      if (remoteAudioRef.current) {
-        remoteAudioRef.current.srcObject = remoteStream;
-        remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.volume = 1;
-      }
-
+    (pc: RTCPeerConnection) => {
       pc.ontrack = (event) => {
+        // Tạo tham chiếu MediaStream mới có sẵn track (tránh lỗi câm loa trên Chrome/Safari khi addTrack vào stream rỗng đã gắn từ trước)
         const incomingTracks =
           event.streams?.[0]?.getAudioTracks() ??
           (event.track ? [event.track] : []);
+        const prevTracks =
+          remoteStreamRef.current
+            ?.getAudioTracks()
+            .filter((t) => t.readyState === 'live') ?? [];
+        const mergedMap = new Map<string, MediaStreamTrack>();
+        for (const t of [...prevTracks, ...incomingTracks]) {
+          mergedMap.set(t.id, t);
+        }
+        const freshStream =
+          event.streams?.[0] && event.streams[0].getAudioTracks().length > 0
+            ? event.streams[0]
+            : new MediaStream(Array.from(mergedMap.values()));
 
-        for (const track of incomingTracks) {
-          if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
-            remoteStream.addTrack(track);
-          }
+        remoteStreamRef.current = freshStream;
+
+        for (const track of freshStream.getAudioTracks()) {
+          track.enabled = true;
           track.onunmute = () => {
-            void ensureRemoteAudioPlaying();
+            void ensureRemoteAudioPlaying(freshStream);
           };
         }
 
-        if (remoteAudioRef.current) {
-          remoteAudioRef.current.srcObject = remoteStream;
-          void ensureRemoteAudioPlaying();
-        }
-        startAudioMeters(localStream, remoteStream);
+        void ensureRemoteAudioPlaying(freshStream);
       };
 
       const handleConnectionHealth = () => {
@@ -406,9 +516,18 @@ export function VoiceCallProvider({
             disconnectTimerRef.current = null;
           }
           setCallStage('connected');
-          setIceStatusText('Âm thanh HD (STUN/TURN)');
+          setIceStatusText('Âm thanh HD (Cloudflare TURN)');
           void ensureRemoteAudioPlaying();
-          startAudioMeters(localStream, remoteStream);
+          // Kiểm tra nhắc lại sau 600ms phòng trình duyệt di động vừa chuyển trạng thái unmute
+          setTimeout(() => {
+            if (
+              pcRef.current === pc &&
+              remoteAudioRef.current?.paused &&
+              !speakerMutedRef.current
+            ) {
+              void ensureRemoteAudioPlaying();
+            }
+          }, 600);
         } else if (ice === 'checking' || conn === 'connecting') {
           setCallStage('connecting');
           setIceStatusText('Đang xuyên NAT kết nối loa & mic...');
@@ -429,7 +548,7 @@ export function VoiceCallProvider({
                 });
                 void endActiveCall('ended');
               }
-            }, 8500);
+            }, 10_000);
           }
         } else if (ice === 'failed' || conn === 'failed') {
           setIceStatusText('Không thể nối âm thanh qua mạng hiện tại');
@@ -446,7 +565,7 @@ export function VoiceCallProvider({
       pc.oniceconnectionstatechange = handleConnectionHealth;
       pc.onconnectionstatechange = handleConnectionHealth;
     },
-    [endActiveCall, ensureRemoteAudioPlaying, pushToast, startAudioMeters]
+    [endActiveCall, ensureRemoteAudioPlaying, pushToast]
   );
 
   const startWebRtcCall = useCallback(
@@ -478,8 +597,12 @@ export function VoiceCallProvider({
         return;
       }
 
-      // Mở khóa âm thanh ngay trong sự kiện bấm nút (quan trọng cho Safari iOS & Chrome Android)
+      // Mở khóa loa & thẻ <audio> ngay trong sự kiện bấm nút (quan trọng cho Safari iOS & Chrome Android)
       playSoftTone(620, 90);
+      primeRemoteAudioElement();
+
+      // Lấy song song Micro và thông tin STUN/TURN Cloudflare mới nhất để tối ưu tốc độ kết nối
+      const rtcConfigPromise = fetchLiveRtcConfig();
 
       let stream: MediaStream;
       try {
@@ -506,7 +629,8 @@ export function VoiceCallProvider({
       }
 
       try {
-        const pc = new RTCPeerConnection(RTC_ICE_CONFIG);
+        const rtcInfo = await rtcConfigPromise;
+        const pc = new RTCPeerConnection(rtcInfo.config);
         pcRef.current = pc;
         localStreamRef.current = stream;
         remoteCandidateQueueRef.current = [];
@@ -517,8 +641,8 @@ export function VoiceCallProvider({
           pc.addTrack(track, stream);
         });
 
-        attachPeerHandlers(pc, stream);
-        startAudioMeters(stream, null);
+        attachPeerHandlers(pc);
+        startAudioMeters(stream, pc);
 
         const pendingLocalCandidates: RTCIceCandidateInit[] = [];
         pc.onicecandidate = (ev) => {
@@ -640,6 +764,7 @@ export function VoiceCallProvider({
       cleanupPeer,
       endActiveCall,
       flushQueuedRemoteCandidates,
+      primeRemoteAudioElement,
       pushToast,
       startAudioMeters,
     ]
@@ -659,8 +784,11 @@ export function VoiceCallProvider({
       return;
     }
 
-    // Mở khóa âm thanh trong user gesture bấm "Nghe máy ngay"
+    // Mở khóa loa & thẻ <audio> ngay trong user gesture bấm "Nghe máy ngay"
     playSoftTone(740, 100);
+    primeRemoteAudioElement();
+
+    const rtcConfigPromise = fetchLiveRtcConfig();
 
     let stream: MediaStream;
     try {
@@ -683,7 +811,8 @@ export function VoiceCallProvider({
     }
 
     try {
-      const pc = new RTCPeerConnection(RTC_ICE_CONFIG);
+      const rtcInfo = await rtcConfigPromise;
+      const pc = new RTCPeerConnection(rtcInfo.config);
       pcRef.current = pc;
       localStreamRef.current = stream;
       remoteCandidateQueueRef.current = [];
@@ -698,8 +827,8 @@ export function VoiceCallProvider({
         pc.addTrack(t, stream);
       });
 
-      attachPeerHandlers(pc, stream);
-      startAudioMeters(stream, null);
+      attachPeerHandlers(pc);
+      startAudioMeters(stream, pc);
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
@@ -744,6 +873,7 @@ export function VoiceCallProvider({
     attachPeerHandlers,
     cleanupPeer,
     flushQueuedRemoteCandidates,
+    primeRemoteAudioElement,
     pushToast,
     startAudioMeters,
   ]);
@@ -770,6 +900,7 @@ export function VoiceCallProvider({
     const audioEl = remoteAudioRef.current;
     if (!audioEl) return;
     const nextMuted = !speakerMuted;
+    speakerMutedRef.current = nextMuted;
     audioEl.muted = nextMuted;
     if (!nextMuted) {
       audioEl.volume = 1;
@@ -804,14 +935,18 @@ export function VoiceCallProvider({
     setSheetTarget(target);
   }, []);
 
-  const peerName =
-    activeCall && session?.displayName === activeCall.callerName
+  const isCallerSide =
+    Boolean(activeCall) && activeCall?.callerDeviceId === getCallDeviceId();
+  const peerName = activeCall
+    ? isCallerSide
       ? activeCall.calleeName
-      : activeCall?.callerName ?? '';
-  const peerPhone =
-    activeCall && session?.displayName === activeCall.callerName
+      : activeCall.callerName
+    : '';
+  const peerPhone = activeCall
+    ? isCallerSide
       ? activeCall.calleePhone
-      : activeCall?.callerPhone ?? '';
+      : activeCall.callerPhone
+    : '';
 
   return (
     <VoiceCallContext.Provider
@@ -906,6 +1041,11 @@ export function VoiceCallProvider({
                         : `Đang đàm thoại • ${formatCallDuration(elapsedSec)}`}
                   </span>
                 </p>
+                {callStage === 'connected' && iceStatusText && (
+                  <p className="truncate text-[10px] font-medium text-slate-400">
+                    {iceStatusText}
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -914,7 +1054,11 @@ export function VoiceCallProvider({
           {audioPlayBlocked && (
             <button
               type="button"
-              onClick={() => void ensureRemoteAudioPlaying()}
+              onClick={() => {
+                speakerMutedRef.current = false;
+                setSpeakerMuted(false);
+                void ensureRemoteAudioPlaying();
+              }}
               className="mt-2.5 flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs font-extrabold text-slate-950 animate-pulse hover:bg-amber-400"
             >
               <Volume2 className="h-4 w-4" />

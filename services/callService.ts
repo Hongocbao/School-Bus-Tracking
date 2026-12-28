@@ -1,6 +1,7 @@
 import { onValue, push, ref, set, update } from 'firebase/database';
 import { getFirebaseDatabase, isFirebaseConfigured, stripUndefinedDeep } from '@/lib/firebase';
 import { generateId, normalizePhoneDigits } from '@/lib/utils';
+import { toStoreBusId } from '@/services/liveGpsService';
 import { UserRole } from '@/types';
 
 export type VoiceCallStatus =
@@ -37,22 +38,13 @@ export interface VoiceCallRecord {
 
 const CALL_TTL_MS = 45_000;
 const DEVICE_ID_KEY = 'school_bus_call_device_id_v1';
+const TURN_CACHE_TTL_MS = 30 * 60 * 1000;
 
-function buildIceServers(): RTCIceServer[] {
+function buildFallbackIceServers(): RTCIceServer[] {
   const servers: RTCIceServer[] = [
+    { urls: 'stun:stun.cloudflare.com:3478' },
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:openrelay.metered.ca:80' },
-    // Máy chủ TURN Relay miễn phí (UDP & TCP) để vượt NAT mạng di động 3G/4G/Wi-Fi trường học
-    {
-      urls: [
-        'turn:openrelay.metered.ca:80',
-        'turn:openrelay.metered.ca:80?transport=tcp',
-      ],
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
   ];
 
   const customTurnUrl = process.env.NEXT_PUBLIC_TURN_URL?.trim();
@@ -68,11 +60,82 @@ function buildIceServers(): RTCIceServer[] {
 }
 
 export const RTC_ICE_CONFIG: RTCConfiguration = {
-  iceServers: buildIceServers(),
+  iceServers: buildFallbackIceServers(),
   iceCandidatePoolSize: 6,
   bundlePolicy: 'max-bundle',
   rtcpMuxPolicy: 'require',
 };
+
+export interface LiveRtcConfigResult {
+  config: RTCConfiguration;
+  hasTurnRelay: boolean;
+  provider: string;
+}
+
+let cachedTurnResult: { expiresAt: number; result: LiveRtcConfigResult } | null =
+  null;
+
+/**
+ * Lấy thông tin STUN/TURN động ngắn hạn từ Cloudflare Worker (/api/turn-credentials)
+ * để đảm bảo cuộc gọi xuyên NAT 4G ↔ Wi-Fi (UDP/TCP/TLS 443) luôn có âm thanh 2 chiều.
+ */
+export async function fetchLiveRtcConfig(): Promise<LiveRtcConfigResult> {
+  const now = Date.now();
+  if (cachedTurnResult && cachedTurnResult.expiresAt > now) {
+    return cachedTurnResult.result;
+  }
+
+  if (typeof window !== 'undefined') {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const res = await fetch('/api/turn-credentials', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          provider?: string;
+          hasTurnRelay?: boolean;
+          iceServers?: RTCIceServer[];
+        };
+        if (
+          data?.ok &&
+          Array.isArray(data.iceServers) &&
+          data.iceServers.length > 0
+        ) {
+          const result: LiveRtcConfigResult = {
+            config: {
+              ...RTC_ICE_CONFIG,
+              iceServers: data.iceServers,
+            },
+            hasTurnRelay: Boolean(data.hasTurnRelay),
+            provider: data.provider || 'cloudflare-turn',
+          };
+          // Chỉ cache lâu nếu thật sự có TURN Relay; nếu chỉ là STUN fallback thì thử lại lần gọi sau
+          if (result.hasTurnRelay) {
+            cachedTurnResult = {
+              expiresAt: now + TURN_CACHE_TTL_MS,
+              result,
+            };
+          }
+          return result;
+        }
+      }
+    } catch {
+      // Fallback sang STUN dự phòng
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    config: RTC_ICE_CONFIG,
+    hasTurnRelay: Boolean(process.env.NEXT_PUBLIC_TURN_URL?.trim()),
+    provider: 'stun-fallback',
+  };
+}
 
 export function getCallDeviceId(): string {
   if (typeof window === 'undefined') return 'server';
@@ -263,8 +326,12 @@ class VoiceCallSignalingService {
 
           if (params.role === 'admin') return true;
           if (params.role === 'driver') {
-            if (params.busId && c.busId) {
-              return c.busId === params.busId;
+            if (
+              params.busId &&
+              c.busId &&
+              toStoreBusId(params.busId) === toStoreBusId(c.busId)
+            ) {
+              return true;
             }
             return (
               Boolean(myPhone) &&
