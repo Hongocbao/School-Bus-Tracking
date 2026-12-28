@@ -147,8 +147,8 @@ export function TripHistoryReplay({
     const assigned = snapshot.buses.filter(
       (b) => b.routeId && myRouteIds.has(b.routeId)
     );
-    const list = assigned.length > 0 ? assigned : snapshot.buses.slice(0, 1);
-    return list.map((b) => toLiveBusCode(b.id));
+    // Bảo mật tuyệt đối: nếu tuyến của con chưa gán xe, KHÔNG fallback sang xe tuyến khác!
+    return assigned.map((b) => toLiveBusCode(b.id));
   }, [forceBusCodes, session, snapshot.buses, snapshot.students]);
 
   const canSelectAnyBus = session?.role === 'admin' && !forceBusCodes;
@@ -178,6 +178,10 @@ export function TripHistoryReplay({
 
   // Lọc danh sách chuyến theo đúng phân quyền
   const scopedTrips = useMemo(() => {
+    // Nếu Phụ huynh chưa có xe nào được gắn vào tuyến của con -> trả về rỗng (không lộ chuyến xe khác)
+    if (session?.role === 'parent' && allowedBusCodes.length === 0) {
+      return [];
+    }
     const allowedSet = new Set(allowedBusCodes);
     return tripRecords.filter((t) => {
       if (allowedSet.size > 0 && !allowedSet.has(toLiveBusCode(t.busCode))) {

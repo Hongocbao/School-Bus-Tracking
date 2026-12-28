@@ -24,7 +24,7 @@ import { useTracking } from '@/hooks/useTracking';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { isFirebaseConfigured } from '@/lib/firebase';
 import { ROLE_META } from '@/lib/authAccounts';
-import { toLiveBusCode } from '@/services';
+import { toLiveBusCode, toStoreBusId } from '@/services';
 import { cn } from '@/lib/utils';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Modal } from '@/components/ui/Modal';
@@ -69,15 +69,17 @@ export function TopNav() {
       return toLiveBusCode(session.busId);
     }
     if (role === 'parent') {
+      const sessionDigits = session?.parentPhone?.replace(/\D/g, '') ?? '';
       const ownChild = snapshot.students.find(
         (s) =>
           (session?.studentIds && session.studentIds.includes(s.id)) ||
-          (session?.parentPhone && s.parentPhone === session.parentPhone)
+          (sessionDigits.length >= 8 &&
+            s.parentPhone.replace(/\D/g, '') === sessionDigits)
       );
       const childBus = ownChild
         ? snapshot.buses.find((b) => b.routeId === ownChild.routeId)
         : null;
-      return childBus ? toLiveBusCode(childBus.id) : 'BUS-01';
+      return childBus ? toLiveBusCode(childBus.id) : '';
     }
     return 'BUS-01';
   })();
@@ -148,7 +150,9 @@ export function TopNav() {
                 icon: Users,
               },
               {
-                href: `/track?bus=${encodeURIComponent(scopedBusCode)}`,
+                href: scopedBusCode
+                  ? `/track?bus=${encodeURIComponent(scopedBusCode)}`
+                  : '/track',
                 matchPath: '/track',
                 label: 'Bản đồ GPS Live',
                 icon: Radio,
@@ -286,11 +290,17 @@ export function TopNav() {
               </button>
             )}
 
-            {/* Nút Mô phỏng GPS */}
+            {/* Nút Mô phỏng GPS (Phụ huynh chỉ mô phỏng đúng xe của con mình) */}
             {role !== 'driver' && (
               <button
                 type="button"
-                onClick={() => toggleSimulation(null)}
+                onClick={() =>
+                  toggleSimulation(
+                    role === 'parent' && scopedBusCode
+                      ? toStoreBusId(scopedBusCode)
+                      : null
+                  )
+                }
                 className={cn(
                   'inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold shadow-xs transition sm:text-sm',
                   simRunning
@@ -372,9 +382,9 @@ export function TopNav() {
           </div>
         </div>
 
-        {/* Thanh phụ di động chỉ hiển thị mục của vai trò hiện tại */}
-        <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-3 py-1.5 md:hidden">
-          <div className="flex items-center gap-1 overflow-x-auto">
+        {/* Thanh phụ di động chỉ hiển thị mục của vai trò hiện tại (cuộn ngang sạch, không đè chữ) */}
+        <div className="border-t border-slate-100 bg-slate-50/90 px-3 py-1.5 md:hidden">
+          <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = pathname.startsWith(item.matchPath);
@@ -383,23 +393,18 @@ export function TopNav() {
                   key={item.href}
                   href={item.href}
                   className={cn(
-                    'flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition',
+                    'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition',
                     active
                       ? 'bg-slate-900 text-white shadow-xs'
                       : 'text-slate-600 hover:bg-white hover:text-slate-900'
                   )}
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
                   <span>{item.label}</span>
                 </Link>
               );
             })}
           </div>
-          {session && (
-            <span className="truncate text-[11px] font-semibold text-slate-500">
-              {session.username}
-            </span>
-          )}
         </div>
       </header>
 

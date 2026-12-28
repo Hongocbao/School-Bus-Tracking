@@ -30,6 +30,7 @@ import {
   evaluateRouteDeviation,
   liveGpsService,
   toLiveBusCode,
+  tripHistoryService,
 } from '@/services';
 import { SCHOOL_INFO } from '@/data/mock';
 import { BusMap } from '@/components/map/BusMap';
@@ -47,6 +48,8 @@ import {
 
 const STALE_WARNING_SEC = 15;
 const SIGNAL_LOST_SEC = 30;
+/** Sau 45 phút không có gói GPS mới, coi là xe đã kết ca / chờ chuyến tiếp theo thay vì treo cảnh báo đỏ */
+const STALE_SHIFT_OFFLINE_SEC = 45 * 60;
 
 export function ParentApp() {
   const { session } = useAuth();
@@ -85,8 +88,9 @@ export function ParentApp() {
     }
   }, [myChildren, selectedStudentId]);
 
-  // Đồng hồ đếm từng giây để xác định Trực tuyến / Tín hiệu chậm / Mất tín hiệu
+  // Đồng hồ đếm từng giây + kéo lịch sử chuyến mới nhất từ Cloudflare Worker (/api/trips)
   useEffect(() => {
+    void tripHistoryService.syncFromServerOnce();
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
@@ -167,11 +171,27 @@ export function ParentApp() {
     return null;
   }, [livePayload, bus?.lastUpdatedAt, nowMs]);
 
+  const isStaleFromOldShift = useMemo(() => {
+    if (livePayload?.status === 'offline') return false;
+    return (
+      secondsSinceLive !== null && secondsSinceLive > STALE_SHIFT_OFFLINE_SEC
+    );
+  }, [livePayload?.status, secondsSinceLive]);
+
   const signalStatus = useMemo(() => {
+    if (isStaleFromOldShift) {
+      return {
+        state: 'waiting' as const,
+        label: 'Đã kết ca • Chờ chuyến tiếp theo',
+        badgeClass: 'border-slate-600 bg-slate-800 text-slate-200',
+        dotClass: 'bg-slate-400',
+        isLost: false,
+      };
+    }
     if (bus?.tripStatus === 'completed') {
       return {
         state: 'online' as const,
-        label: 'Trực tuyến • Đã đến trường',
+        label: 'Đã hoàn thành chuyến gần nhất',
         badgeClass: 'border-emerald-400/40 bg-emerald-500/20 text-emerald-300',
         dotClass: 'bg-emerald-400',
         isLost: false,
@@ -186,10 +206,10 @@ export function ParentApp() {
         isLost: true,
       };
     }
-    if (secondsSinceLive === null) {
+    if (secondsSinceLive === null || bus?.tripStatus === 'not_started') {
       return {
         state: 'waiting' as const,
-        label: 'Chờ tín hiệu GPS',
+        label: 'Chờ xe khởi hành',
         badgeClass: 'border-slate-600 bg-slate-800 text-slate-300',
         dotClass: 'bg-slate-400',
         isLost: false,
@@ -220,7 +240,7 @@ export function ParentApp() {
       dotClass: 'bg-emerald-400 animate-pulse',
       isLost: false,
     };
-  }, [bus?.tripStatus, livePayload?.status, secondsSinceLive]);
+  }, [bus?.tripStatus, isStaleFromOldShift, livePayload?.status, secondsSinceLive]);
 
   const routeStops = useMemo(() => {
     if (!student?.routeId) return [];
@@ -275,12 +295,16 @@ export function ParentApp() {
     [snapshot.attendanceLogs, student?.id]
   );
 
+  // Chỉ cảnh báo sự cố của đúng xe VÀ đúng tuyến hiện tại (tránh hiện sự cố cũ khi xe vừa đổi sang tuyến mới)
   const activeBusIncidents = useMemo(
     () =>
       snapshot.incidents.filter(
-        (i) => i.busId === bus?.id && i.status === 'open'
+        (i) =>
+          i.busId === bus?.id &&
+          i.status === 'open' &&
+          (!i.routeId || !route?.id || i.routeId === route.id)
       ),
-    [snapshot.incidents, bus?.id]
+    [snapshot.incidents, bus?.id, route?.id]
   );
 
   // Lịch sử các chuyến đi gần nhất của ĐÚNG xe đưa đón con phụ huynh (không lộ xe khác)
@@ -338,11 +362,16 @@ export function ParentApp() {
   const trackingSchoolDestination = student.attendanceStatus === 'boarded';
   const primaryEta = trackingSchoolDestination ? etaToSchool : etaToPickup;
 
+  const isBusActivelyRunning =
+    Boolean(bus) &&
+    !isStaleFromOldShift &&
+    (bus?.tripStatus === 'in_progress' || isTrackingBusSimulating);
+
   return (
     <div
       data-ai-section="parent-dashboard"
       data-ai-title="Theo dõi xe & Điểm danh con"
-      className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6"
+      className="mx-auto max-w-6xl space-y-5 px-4 py-6 pb-24 sm:px-6 sm:pb-10"
     >
       {/* Header Phụ huynh — chỉ hiển thị con của chính phụ huynh đang đăng nhập */}
       <div className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs sm:flex-row sm:items-center">
@@ -407,8 +436,8 @@ export function ParentApp() {
         )}
       </div>
 
-      {/* Cảnh báo tự động: Xe lệch tuyến hoặc Mất tín hiệu GPS */}
-      {bus && busRouteDeviation?.isOffRoute && (
+      {/* Cảnh báo tự động: chỉ hiện khi xe đang thực sự chạy chuyến */}
+      {bus && isBusActivelyRunning && busRouteDeviation?.isOffRoute && (
         <div
           role="alert"
           data-alert-banner="true"
@@ -606,7 +635,7 @@ export function ParentApp() {
                   />
                   <span>{signalStatus.label}</span>
                 </span>
-                {busStatusMeta && (
+                {busStatusMeta && !isStaleFromOldShift && (
                   <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-300">
                     {busStatusMeta.label}
                   </span>
@@ -654,11 +683,15 @@ export function ParentApp() {
                 Thời gian dự kiến
               </p>
               <p className="mt-1 font-mono text-xl font-extrabold text-amber-400 sm:text-3xl">
-                {primaryEta.arrived
-                  ? 'Đến nơi'
-                  : primaryEta.passed
-                    ? 'Đã qua'
-                    : `${primaryEta.etaMinutes} phút`}
+                {isStaleFromOldShift ||
+                (bus?.tripStatus === 'completed' &&
+                  student.attendanceStatus === 'waiting')
+                  ? 'Chờ xe'
+                  : primaryEta.arrived
+                    ? 'Đến nơi'
+                    : primaryEta.passed
+                      ? 'Đã qua'
+                      : `${primaryEta.etaMinutes} phút`}
               </p>
             </div>
             <div className="rounded-xl bg-slate-800/90 p-3 sm:p-3.5">
@@ -677,7 +710,7 @@ export function ParentApp() {
                 Tốc độ xe
               </p>
               <p className="mt-1 flex items-baseline gap-1 font-mono text-xl font-extrabold text-emerald-400 sm:text-3xl">
-                {bus?.speedKmh ?? 0}
+                {isStaleFromOldShift ? 0 : bus?.speedKmh ?? 0}
                 <span className="text-[11px] font-semibold text-slate-400">
                   km/h
                 </span>
@@ -688,7 +721,11 @@ export function ParentApp() {
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs text-slate-300">
             <span className="flex items-center gap-1.5">
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
-              <span>{primaryEta.statusLabel}</span>
+              <span>
+                {isStaleFromOldShift
+                  ? `Chưa vào ca mới • Giờ đón dự kiến tại trạm: ${pickupStop?.scheduledTime ?? '--'}`
+                  : primaryEta.statusLabel}
+              </span>
             </span>
             {bus && (
               <span className="flex items-center gap-1 text-slate-400">
@@ -709,10 +746,14 @@ export function ParentApp() {
                 <BusIcon className="h-4 w-4 text-amber-600" />
                 <span>Vị trí xe buýt chở con trực tiếp (OpenStreetMap)</span>
               </div>
-              <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-500">
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-500">
                 <span className="flex items-center gap-1">
-                  <span className="h-2 w-4 rounded-full bg-amber-500" />
-                  Đường xe đã đi
+                  <span className="h-1.5 w-4 rounded-full bg-amber-500" />
+                  GPS thực tế
+                </span>
+                <span className="flex items-center gap-1 text-violet-700">
+                  <span className="w-4 border-t-2 border-dashed border-violet-600" />
+                  Tự nối mất GPS
                 </span>
                 <span className="flex items-center gap-1">
                   <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
@@ -975,6 +1016,18 @@ export function ParentApp() {
                 (tối đa {myBusTripRecords[0].maxSpeedKmh} km/h) •{' '}
                 {myBusTripRecords[0].pointsCount} điểm GPS
               </p>
+              {myBusTripRecords[0].gpsStats && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-mono font-bold text-emerald-700 ring-1 ring-emerald-200/80">
+                    Độ phủ GPS: {myBusTripRecords[0].gpsStats.gpsCoveragePct}%
+                  </span>
+                  {myBusTripRecords[0].gpsStats.bridgedSegmentsCount > 0 && (
+                    <span className="rounded-full bg-violet-50 px-2 py-0.5 font-bold text-violet-800 ring-1 ring-violet-200/80">
+                      Tự nối {myBusTripRecords[0].gpsStats.bridgedSegmentsCount} đoạn mất sóng
+                    </span>
+                  )}
+                </div>
+              )}
               <Link
                 href="/history"
                 className="mt-3 flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white transition hover:bg-slate-800"
