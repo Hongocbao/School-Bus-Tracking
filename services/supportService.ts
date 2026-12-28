@@ -11,7 +11,9 @@ import {
 } from '@/types';
 
 const SUPPORT_STORAGE_KEY = 'school_bus_support_tickets_v1';
+const SUPPORT_DELETED_KEY = 'school_bus_support_deleted_v1';
 const SUPPORT_CHANNEL = 'school_bus_support_tickets_channel_v1';
+const SERVER_WRITE_GUARD_MS = 20_000;
 
 type SupportListener = (tickets: SupportTicket[]) => void;
 
@@ -148,20 +150,52 @@ class SupportService {
   private channel: BroadcastChannel | null = null;
   private initialized = false;
   private firebaseSubscribed = false;
+  private deletedIds = new Set<string>();
+  private recentServerWrites = new Map<string, number>();
+
+  private loadDeletedIds() {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(SUPPORT_DELETED_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as string[];
+        if (Array.isArray(parsed)) {
+          this.deletedIds = new Set(parsed);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private persistDeletedIds() {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(
+        SUPPORT_DELETED_KEY,
+        JSON.stringify(Array.from(this.deletedIds))
+      );
+    } catch {
+      // ignore
+    }
+  }
 
   private ensureInitialized() {
     if (this.initialized || typeof window === 'undefined') return;
     this.initialized = true;
+    this.loadDeletedIds();
 
     try {
       const raw = window.localStorage.getItem(SUPPORT_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as SupportTicket[];
         if (Array.isArray(parsed) && parsed.length > 0) {
-          this.tickets = parsed.map((t) => ({
-            ...t,
-            replies: Array.isArray(t.replies) ? t.replies : [],
-          }));
+          this.tickets = parsed
+            .filter((t) => Boolean(t?.id) && !this.deletedIds.has(t.id))
+            .map((t) => ({
+              ...t,
+              replies: Array.isArray(t.replies) ? t.replies : [],
+            }));
         }
       }
     } catch {
@@ -184,6 +218,61 @@ class SupportService {
     if (isFirebaseConfigured && !this.firebaseSubscribed) {
       this.subscribeFirebase();
     }
+    void this.syncFromServerOnce();
+  }
+
+  private applyRemoteTickets(remoteRaw: SupportTicket[]) {
+    const now = Date.now();
+    const remote = remoteRaw
+      .filter(
+        (t) => Boolean(t?.id) && Boolean(t?.subject) && !this.deletedIds.has(t.id)
+      )
+      .map((t) => ({
+        ...t,
+        replies: Array.isArray(t.replies) ? t.replies : [],
+      }));
+
+    if (remote.length === 0) return;
+
+    // Giữ lại các ghi cục bộ rất mới (< 20s) để tránh bị bản cũ ghi đè trong lúc chờ sync;
+    // ngoài ra ưu tiên danh sách chuẩn từ máy chủ để xóa/sửa từ thiết bị khác đồng bộ chính xác
+    const protectedLocal = this.tickets.filter((t) => {
+      const writtenAt = this.recentServerWrites.get(t.id);
+      return writtenAt !== undefined && now - writtenAt < SERVER_WRITE_GUARD_MS;
+    });
+
+    this.tickets = mergeTickets(protectedLocal, remote);
+
+    this.persistLocal();
+    this.notify();
+  }
+
+  public async syncFromServerOnce(): Promise<SupportTicket[]> {
+    this.ensureInitialized();
+    if (typeof window === 'undefined') return this.tickets;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch('/api/support', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          ok?: boolean;
+          tickets?: SupportTicket[];
+        };
+        if (data.ok && Array.isArray(data.tickets)) {
+          this.applyRemoteTickets(data.tickets);
+          this.broadcast();
+        }
+      }
+    } catch {
+      // Fallback sang dữ liệu cache / Firebase SDK
+    } finally {
+      clearTimeout(timer);
+    }
+    return this.tickets;
   }
 
   private subscribeFirebase() {
@@ -196,16 +285,7 @@ class SupportService {
       (snap) => {
         const val = snap.val() as Record<string, SupportTicket> | null;
         if (!val) return;
-        const remote = Object.values(val)
-          .filter((t) => Boolean(t?.id) && Boolean(t?.subject))
-          .map((t) => ({
-            ...t,
-            replies: Array.isArray(t.replies) ? t.replies : [],
-          }));
-        if (remote.length === 0) return;
-        this.tickets = mergeTickets(remote, this.tickets);
-        this.persistLocal();
-        this.notify();
+        this.applyRemoteTickets(Object.values(val));
       },
       () => {
         // ignore
@@ -240,16 +320,41 @@ class SupportService {
     }
   }
 
-  private async syncTicketToFirebase(ticket: SupportTicket) {
-    const db = getFirebaseDatabase();
-    if (!db) return;
-    try {
-      await set(
-        ref(db, `supportTickets/${ticket.id}`),
-        stripUndefinedDeep(ticket)
-      );
-    } catch {
-      // ignore
+  private async syncTicketToServer(ticket: SupportTicket) {
+    this.recentServerWrites.set(ticket.id, Date.now());
+    let syncedViaApi = false;
+    if (typeof window !== 'undefined') {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await fetch('/api/support', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'save',
+            ticket: stripUndefinedDeep(ticket),
+          }),
+          signal: controller.signal,
+        });
+        if (res.ok) syncedViaApi = true;
+      } catch {
+        // Fallback Firebase SDK bên dưới
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (!syncedViaApi) {
+      const db = getFirebaseDatabase();
+      if (!db) return;
+      try {
+        await set(
+          ref(db, `supportTickets/${ticket.id}`),
+          stripUndefinedDeep(ticket)
+        );
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -307,7 +412,7 @@ class SupportService {
     this.persistLocal();
     this.notify();
     this.broadcast();
-    await this.syncTicketToFirebase(ticket);
+    await this.syncTicketToServer(ticket);
     return ticket;
   }
 
@@ -344,7 +449,7 @@ class SupportService {
     this.persistLocal();
     this.notify();
     this.broadcast();
-    await this.syncTicketToFirebase(updated);
+    await this.syncTicketToServer(updated);
     return updated;
   }
 
@@ -366,23 +471,46 @@ class SupportService {
     this.persistLocal();
     this.notify();
     this.broadcast();
-    await this.syncTicketToFirebase(updated);
+    await this.syncTicketToServer(updated);
     return updated;
   }
 
   public async deleteTicket(ticketId: string): Promise<void> {
     this.ensureInitialized();
+    this.deletedIds.add(ticketId);
+    this.persistDeletedIds();
     this.tickets = this.tickets.filter((t) => t.id !== ticketId);
     this.persistLocal();
     this.notify();
     this.broadcast();
 
-    const db = getFirebaseDatabase();
-    if (db) {
+    let deletedViaApi = false;
+    if (typeof window !== 'undefined') {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
       try {
-        await remove(ref(db, `supportTickets/${ticketId}`));
+        const res = await fetch('/api/support', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', id: ticketId }),
+          signal: controller.signal,
+        });
+        if (res.ok) deletedViaApi = true;
       } catch {
-        // ignore
+        // Fallback Firebase SDK bên dưới
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (!deletedViaApi) {
+      const db = getFirebaseDatabase();
+      if (db) {
+        try {
+          await remove(ref(db, `supportTickets/${ticketId}`));
+        } catch {
+          // ignore
+        }
       }
     }
   }

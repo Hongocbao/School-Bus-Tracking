@@ -505,9 +505,13 @@ export function AccountApprovalManagement() {
                           <strong className="text-slate-900">
                             {acc.parentProfile.studentFullName}
                           </strong>{' '}
-                          • Lớp{' '}
+                          •{' '}
                           <strong className="text-slate-900">
-                            {acc.parentProfile.studentGrade}
+                            {/^lớp\b/i.test(
+                              acc.parentProfile.studentGrade.trim()
+                            )
+                              ? acc.parentProfile.studentGrade.trim()
+                              : `Lớp ${acc.parentProfile.studentGrade.trim()}`}
                           </strong>
                           {acc.parentProfile.studentCode && (
                             <span className="ml-1 font-mono text-[11px] text-slate-500">

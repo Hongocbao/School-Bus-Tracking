@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
   Headphones,
   MessageSquare,
   Phone,
+  RefreshCw,
   Send,
   Trash2,
   UserCheck,
@@ -16,6 +17,7 @@ import { useTracking } from '@/hooks/useTracking';
 import {
   SUPPORT_CATEGORY_META,
   SUPPORT_STATUS_META,
+  supportService,
 } from '@/services/supportService';
 import { SupportTicket, SupportTicketStatus } from '@/types';
 import { cn, formatPhone, formatRelativeMinutes } from '@/lib/utils';
@@ -35,6 +37,7 @@ export function SupportTicketManagement() {
     replySupportTicket,
     updateSupportTicketStatus,
     deleteSupportTicket,
+    pushToast,
   } = useTracking();
 
   const [statusFilter, setStatusFilter] = useState<'all' | SupportTicketStatus>(
@@ -44,6 +47,25 @@ export function SupportTicketManagement() {
   const [deletingTicket, setDeletingTicket] = useState<SupportTicket | null>(
     null
   );
+  const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    void supportService.syncFromServerOnce();
+  }, []);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await supportService.syncFromServerOnce();
+      pushToast({
+        type: 'success',
+        title: 'Đã đồng bộ phiếu hỗ trợ',
+        description: 'Danh sách yêu cầu tư vấn mới nhất đã được cập nhật từ máy chủ.',
+      });
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     return supportTickets.filter((t) => {
@@ -80,15 +102,28 @@ export function SupportTicketManagement() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">
-          Trung tâm Hỗ trợ &amp; Tư vấn trực tuyến
-        </h2>
-        <p className="text-sm text-slate-500">
-          Tiếp nhận và phản hồi thời gian thực các yêu cầu tư vấn tuyến xe, báo
-          nghỉ/đón thay từ Phụ huynh, hỗ trợ vận hành từ Tài xế và câu hỏi từ
-          người đăng ký mới.
-        </p>
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">
+            Trung tâm Hỗ trợ &amp; Tư vấn trực tuyến
+          </h2>
+          <p className="text-sm text-slate-500">
+            Tiếp nhận và phản hồi thời gian thực các yêu cầu tư vấn tuyến xe, báo
+            nghỉ/đón thay từ Phụ huynh, hỗ trợ vận hành từ Tài xế và câu hỏi từ
+            người đăng ký mới.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleRefresh()}
+          disabled={refreshing}
+          className="inline-flex shrink-0 items-center justify-center gap-1.5 self-start whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-2xs transition hover:border-amber-400 hover:bg-amber-50/70 disabled:opacity-60"
+        >
+          <RefreshCw
+            className={cn('h-3.5 w-3.5 text-amber-600', refreshing && 'animate-spin')}
+          />
+          <span>{refreshing ? 'Đang đồng bộ...' : 'Làm mới'}</span>
+        </button>
       </div>
 
       {/* Bộ lọc trạng thái */}

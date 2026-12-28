@@ -97,26 +97,26 @@ export function TopNav() {
           {
             href: '/admin',
             matchPath: '/admin',
-            label: 'Bảng điều khiển Admin',
+            label: 'Quản trị',
             icon: ShieldCheck,
             badge: adminAttentionCount,
           },
           {
             href: '/track?bus=BUS-01',
             matchPath: '/track',
-            label: 'Theo dõi GPS Live',
+            label: 'GPS Live',
             icon: Radio,
           },
           {
             href: '/history',
             matchPath: '/history',
-            label: 'Lịch sử chuyến',
+            label: 'Lịch sử',
             icon: History,
           },
           {
             href: '/find-route',
             matchPath: '/find-route',
-            label: 'Tìm tuyến gần nhà',
+            label: 'Tìm tuyến',
             icon: Compass,
           },
         ]
@@ -125,13 +125,13 @@ export function TopNav() {
             {
               href: '/driver',
               matchPath: '/driver',
-              label: 'Chuyến đi Tài xế',
+              label: 'Chuyến Tài xế',
               icon: Smartphone,
             },
             {
               href: `/track?bus=${encodeURIComponent(scopedBusCode)}`,
               matchPath: '/track',
-              label: 'Xem bản đồ Live',
+              label: 'Bản đồ Live',
               icon: Radio,
             },
             {
@@ -154,19 +154,19 @@ export function TopNav() {
                   ? `/track?bus=${encodeURIComponent(scopedBusCode)}`
                   : '/track',
                 matchPath: '/track',
-                label: 'Bản đồ GPS Live',
+                label: 'GPS Live',
                 icon: Radio,
               },
               {
                 href: '/history',
                 matchPath: '/history',
-                label: 'Lịch sử tuyến xe',
+                label: 'Lịch sử xe',
                 icon: History,
               },
               {
                 href: '/find-route',
                 matchPath: '/find-route',
-                label: 'Tìm tuyến gần nhà',
+                label: 'Tìm tuyến',
                 icon: Compass,
               },
             ]
@@ -188,21 +188,21 @@ export function TopNav() {
   return (
     <>
       <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-2 px-4 sm:px-6">
           {/* Logo & huy hiệu vai trò */}
-          <Link href={homeHref} className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-amber-400 shadow-xs">
+          <Link href={homeHref} className="flex min-w-0 shrink-0 items-center gap-2.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-amber-400 shadow-xs">
               <Bus className="h-5 w-5" />
             </div>
-            <div className="leading-tight">
-              <div className="flex items-center gap-1.5">
+            <div className="min-w-0 leading-tight">
+              <div className="flex items-center gap-1.5 whitespace-nowrap">
                 <span className="text-sm font-extrabold tracking-tight text-slate-900 sm:text-base">
                   School Bus
                 </span>
                 {roleMeta && (
                   <span
                     className={cn(
-                      'rounded-full border px-2 py-0.5 text-[10px] font-bold',
+                      'shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-bold',
                       roleMeta.badgeClass
                     )}
                   >
@@ -210,7 +210,7 @@ export function TopNav() {
                   </span>
                 )}
               </div>
-              <p className="hidden text-[11px] font-medium text-slate-500 sm:block">
+              <p className="hidden max-w-[175px] truncate text-[11px] font-medium text-slate-500 sm:block">
                 {session
                   ? `${session.displayName} (${session.username})`
                   : 'Theo dõi GPS xe buýt trực tiếp'}
@@ -218,10 +218,10 @@ export function TopNav() {
             </div>
           </Link>
 
-          {/* Menu điều hướng riêng theo vai trò */}
+          {/* Menu điều hướng riêng theo vai trò (1 hàng ngang chuẩn SaaS, không xuống dòng) */}
           <nav
             aria-label="Điều hướng vai trò hiện tại"
-            className="hidden items-center gap-1 rounded-xl bg-slate-100 p-1 md:flex"
+            className="hidden shrink-0 items-center gap-1 rounded-xl bg-slate-100 p-1 md:flex"
           >
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -231,16 +231,16 @@ export function TopNav() {
                   key={item.href}
                   href={item.href}
                   className={cn(
-                    'flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition',
+                    'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[13px] font-semibold transition lg:px-3',
                     active
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   )}
                 >
-                  <Icon className="h-4 w-4" />
+                  <Icon className="h-4 w-4 shrink-0" />
                   <span>{item.label}</span>
                   {typeof item.badge === 'number' && item.badge > 0 && (
-                    <span className="ml-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1.5 text-[11px] font-bold text-white">
+                    <span className="ml-0.5 flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-rose-600 px-1.5 text-[11px] font-bold text-white">
                       {item.badge}
                     </span>
                   )}
@@ -250,7 +250,7 @@ export function TopNav() {
           </nav>
 
           {/* Nút tiện ích bên phải */}
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             {/* Trạng thái Realtime */}
             <div
               title={
@@ -261,13 +261,13 @@ export function TopNav() {
                     : 'Đang chạy chế độ Demo Realtime'
               }
               className={cn(
-                'hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold lg:flex',
+                'hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold xl:flex',
                 isFirebaseConfigured || backendMode === 'supabase'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                   : 'border-sky-200 bg-sky-50 text-sky-700'
               )}
             >
-              <Database className="h-3.5 w-3.5" />
+              <Database className="h-3.5 w-3.5 shrink-0" />
               <span>
                 {isFirebaseConfigured
                   ? 'Firebase RTDB'
@@ -283,9 +283,9 @@ export function TopNav() {
                 type="button"
                 onClick={() => setQrOpen(true)}
                 title="Mở mã QR chia sẻ"
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 transition hover:border-amber-400 hover:bg-amber-50/70"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 transition hover:border-amber-400 hover:bg-amber-50/70"
               >
-                <QrCode className="h-4 w-4 text-amber-600" />
+                <QrCode className="h-4 w-4 shrink-0 text-amber-600" />
                 <span className="hidden sm:inline">Mã QR</span>
               </button>
             )}
@@ -302,7 +302,7 @@ export function TopNav() {
                   )
                 }
                 className={cn(
-                  'inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold shadow-xs transition sm:text-sm',
+                  'inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-xs font-bold shadow-xs transition lg:px-3',
                   simRunning
                     ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                     : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
@@ -310,12 +310,12 @@ export function TopNav() {
               >
                 {simRunning ? (
                   <>
-                    <Pause className="h-4 w-4" />
+                    <Pause className="h-4 w-4 shrink-0" />
                     <span className="hidden sm:inline">Dừng mô phỏng</span>
                   </>
                 ) : (
                   <>
-                    <Play className="h-4 w-4" />
+                    <Play className="h-4 w-4 shrink-0" />
                     <span className="hidden sm:inline">Mô phỏng xe</span>
                   </>
                 )}
@@ -327,9 +327,9 @@ export function TopNav() {
                 type="button"
                 onClick={() => void installPwa()}
                 title="Cài đặt ứng dụng về máy ngay"
-                className="hidden h-9 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-2.5 text-xs font-bold text-amber-900 transition hover:bg-amber-100 sm:inline-flex"
+                className="hidden h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-300 bg-amber-50 px-2.5 text-xs font-bold text-amber-900 transition hover:bg-amber-100 sm:inline-flex"
               >
-                <Download className="h-4 w-4 text-amber-600" />
+                <Download className="h-4 w-4 shrink-0 text-amber-600" />
                 <span>Tải App</span>
               </button>
             ) : (
@@ -337,13 +337,13 @@ export function TopNav() {
                 href="/install"
                 title="Cài đặt ứng dụng về điện thoại và máy tính"
                 className={cn(
-                  'hidden h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition sm:inline-flex',
+                  'hidden h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-xs font-bold transition sm:inline-flex',
                   pathname.startsWith('/install')
                     ? 'border-amber-400 bg-amber-50 text-amber-900'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 )}
               >
-                <Download className="h-4 w-4 text-amber-600" />
+                <Download className="h-4 w-4 shrink-0 text-amber-600" />
                 <span>Tải App</span>
               </Link>
             )}
@@ -354,7 +354,7 @@ export function TopNav() {
                 onClick={() => setConfirmReset(true)}
                 title="Khôi phục dữ liệu mẫu"
                 aria-label="Khôi phục dữ liệu mẫu"
-                className="hidden h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 sm:flex"
+                className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 sm:flex"
               >
                 <RotateCcw className="h-4 w-4" />
               </button>
@@ -365,17 +365,17 @@ export function TopNav() {
               <button
                 type="button"
                 onClick={logout}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-rose-200 bg-rose-50 px-2.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-4 w-4 shrink-0" />
                 <span>Đăng xuất</span>
               </button>
             ) : (
               <Link
                 href="/login"
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-bold text-white transition hover:bg-slate-800"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-slate-900 px-3.5 text-xs font-bold text-white transition hover:bg-slate-800"
               >
-                <LogIn className="h-4 w-4 text-amber-400" />
+                <LogIn className="h-4 w-4 shrink-0 text-amber-400" />
                 <span>Đăng nhập</span>
               </Link>
             )}

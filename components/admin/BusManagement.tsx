@@ -18,6 +18,23 @@ import { Modal } from '@/components/ui/Modal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { QuickCallButton } from '@/components/call/QuickCallButton';
 
+const STALE_SHIFT_MS = 45 * 60 * 1000;
+
+function getEffectiveBusStatus(bus: Bus, simRunning: boolean): BusStatus {
+  if (bus.status === 'maintenance') return 'maintenance';
+  if (
+    !simRunning &&
+    (bus.status === 'running' || bus.status === 'delayed') &&
+    bus.lastUpdatedAt
+  ) {
+    const ageMs = Date.now() - Date.parse(bus.lastUpdatedAt);
+    if (Number.isFinite(ageMs) && ageMs > STALE_SHIFT_MS) {
+      return 'idle';
+    }
+  }
+  return bus.status;
+}
+
 const EMPTY_FORM: BusFormInput = {
   plateNumber: '',
   name: '',
@@ -29,7 +46,8 @@ const EMPTY_FORM: BusFormInput = {
 };
 
 export function BusManagement() {
-  const { snapshot, createBus, updateBus, deleteBus, pushToast } = useTracking();
+  const { snapshot, simRunning, createBus, updateBus, deleteBus, pushToast } =
+    useTracking();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
 
@@ -43,7 +61,9 @@ export function BusManagement() {
   const filteredBuses = useMemo(() => {
     const q = search.trim().toLowerCase();
     return snapshot.buses.filter((bus) => {
-      if (statusFilter !== 'all' && bus.status !== statusFilter) return false;
+      const effectiveStatus = getEffectiveBusStatus(bus, simRunning);
+      if (statusFilter !== 'all' && effectiveStatus !== statusFilter)
+        return false;
       if (!q) return true;
       return (
         bus.plateNumber.toLowerCase().includes(q) ||
@@ -52,7 +72,7 @@ export function BusManagement() {
         bus.driverPhone.includes(q)
       );
     });
-  }, [snapshot.buses, search, statusFilter]);
+  }, [snapshot.buses, simRunning, search, statusFilter]);
 
   const openCreateModal = () => {
     setEditingBus(null);
@@ -73,7 +93,7 @@ export function BusManagement() {
       driverName: bus.driverName,
       driverPhone: bus.driverPhone,
       routeId: bus.routeId,
-      status: bus.status,
+      status: getEffectiveBusStatus(bus, simRunning),
     });
     setErrors({});
     setModalOpen(true);
@@ -187,7 +207,8 @@ export function BusManagement() {
             <tbody className="divide-y divide-slate-100">
               {filteredBuses.map((bus) => {
                 const route = snapshot.routes.find((r) => r.id === bus.routeId);
-                const statusMeta = BUS_STATUS_META[bus.status];
+                const effectiveStatus = getEffectiveBusStatus(bus, simRunning);
+                const statusMeta = BUS_STATUS_META[effectiveStatus];
                 const studentCount = snapshot.students.filter(
                   (s) => s.routeId === bus.routeId
                 ).length;
@@ -200,7 +221,7 @@ export function BusManagement() {
                           <BusIcon className="h-5 w-5" />
                         </div>
                         <div>
-                          <div className="font-mono text-sm font-extrabold text-slate-900">
+                          <div className="whitespace-nowrap font-mono text-sm font-extrabold text-slate-900">
                             {bus.plateNumber}
                           </div>
                           <div className="text-xs text-slate-500">
@@ -210,7 +231,7 @@ export function BusManagement() {
                       </div>
                     </td>
                     <td className="px-5 py-4">
-                      <div className="font-semibold text-slate-900">
+                      <div className="whitespace-nowrap font-semibold text-slate-900">
                         {bus.driverName}
                       </div>
                       <div className="mt-0.5">
@@ -223,6 +244,7 @@ export function BusManagement() {
                             busId: bus.id,
                           }}
                           variant="inline"
+                          className="whitespace-nowrap"
                         />
                       </div>
                     </td>
@@ -248,18 +270,18 @@ export function BusManagement() {
                         </span>
                       )}
                     </td>
-                    <td className="px-5 py-4">
+                    <td className="whitespace-nowrap px-5 py-4">
                       <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                        <Users className="h-4 w-4 text-slate-400" />
+                        <Users className="h-4 w-4 shrink-0 text-slate-400" />
                         <span>
                           {studentCount}/{bus.capacity} chỗ
                         </span>
                       </div>
                     </td>
-                    <td className="px-5 py-4">
+                    <td className="whitespace-nowrap px-5 py-4">
                       <span
                         className={cn(
-                          'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold',
+                          'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-bold',
                           statusMeta.bg,
                           statusMeta.text,
                           statusMeta.border

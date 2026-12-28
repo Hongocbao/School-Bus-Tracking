@@ -57,6 +57,7 @@ interface BusMonitorTelemetry {
   livePayload: LiveGpsPayload | null;
   connection: ConnectionHealthResult;
   isConnectionLostAlert: boolean;
+  isOffRouteAlert: boolean;
   deviation: RouteDeviationResult;
   nextStopName: string;
   etaText: string;
@@ -243,6 +244,13 @@ export function AdminLiveMonitor() {
         stops
       );
 
+      // Chỉ bật cảnh báo lệch tuyến khi xe thực sự đang trong ca chạy (hoặc đang mô phỏng lệch tuyến)
+      const isActiveShift =
+        displayBus.status === 'running' ||
+        displayBus.status === 'delayed' ||
+        simMode === 'off_route';
+      const isOffRouteAlert = isActiveShift && deviation.isOffRoute;
+
       const nextStop =
         stops[displayBus.currentStopIndex] ?? stops[stops.length - 1];
       const eta = calculateEtaToStop(
@@ -258,6 +266,7 @@ export function AdminLiveMonitor() {
         livePayload,
         connection,
         isConnectionLostAlert,
+        isOffRouteAlert,
         deviation,
         nextStopName: nextStop?.name ?? 'Chưa có trạm',
         etaText: eta.statusLabel,
@@ -280,7 +289,7 @@ export function AdminLiveMonitor() {
   );
 
   const offRouteAlerts = useMemo(
-    () => monitoredFleet.filter((m) => m.deviation.isOffRoute),
+    () => monitoredFleet.filter((m) => m.isOffRouteAlert),
     [monitoredFleet]
   );
 
@@ -1009,7 +1018,13 @@ export function AdminLiveMonitor() {
 
             <div className="space-y-2.5">
               {monitoredFleet.map((item) => {
-                const { bus, busCode, deviation, isConnectionLostAlert } = item;
+                const {
+                  bus,
+                  busCode,
+                  deviation,
+                  isConnectionLostAlert,
+                  isOffRouteAlert,
+                } = item;
                 const status = BUS_STATUS_META[bus.status];
                 const route = snapshot.routes.find((r) => r.id === bus.routeId);
                 const onboard = snapshot.students.filter(
@@ -1018,6 +1033,8 @@ export function AdminLiveMonitor() {
                     s.attendanceStatus === 'boarded'
                 ).length;
                 const active = bus.id === selectedBus?.id;
+                const isRunningShift =
+                  bus.status === 'running' || bus.status === 'delayed';
 
                 return (
                   <button
@@ -1031,7 +1048,7 @@ export function AdminLiveMonitor() {
                       'w-full rounded-xl border p-3.5 text-left transition',
                       isConnectionLostAlert
                         ? 'border-rose-300 bg-rose-50/70'
-                        : deviation.isOffRoute
+                        : isOffRouteAlert
                           ? 'border-orange-300 bg-orange-50/70'
                           : active
                             ? 'border-amber-400 bg-amber-50/50 ring-2 ring-amber-200/70'
@@ -1056,7 +1073,7 @@ export function AdminLiveMonitor() {
                           <WifiOff className="h-3 w-3" />
                           Mất GPS
                         </span>
-                      ) : deviation.isOffRoute ? (
+                      ) : isOffRouteAlert ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-orange-600 px-2 py-0.5 text-[10.5px] font-extrabold text-white">
                           <AlertTriangle className="h-3 w-3" />
                           Lệch +{deviation.deviationMeters}m
@@ -1064,7 +1081,7 @@ export function AdminLiveMonitor() {
                       ) : (
                         <span
                           className={cn(
-                            'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold',
+                            'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-bold',
                             status.bg,
                             status.text,
                             status.border
@@ -1095,11 +1112,17 @@ export function AdminLiveMonitor() {
                           {onboard}/{bus.capacity} HS
                         </strong>
                       </span>
-                      <span className="font-mono text-[11px] font-bold text-blue-700">
-                        {item.etaMinutes !== null
-                          ? `ETA ~${item.etaMinutes}p`
-                          : `${Math.round(bus.routeProgress * 100)}%`}
-                      </span>
+                      {isRunningShift ? (
+                        <span className="font-mono text-[11px] font-bold text-blue-700">
+                          {item.etaMinutes !== null
+                            ? `ETA ~${item.etaMinutes}p`
+                            : `${Math.round(bus.routeProgress * 100)}%`}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-medium text-slate-400">
+                          Chưa xuất bến
+                        </span>
+                      )}
                     </div>
                   </button>
                 );
@@ -1165,18 +1188,26 @@ export function AdminLiveMonitor() {
 
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-500">Bám tuyến quy định</span>
-                  <span
-                    className={cn(
-                      'rounded-full px-2 py-0.5 font-mono text-[11px] font-bold',
-                      selectedMonitor.deviation.isOffRoute
-                        ? 'bg-orange-100 text-orange-800'
-                        : 'bg-emerald-50 text-emerald-700'
-                    )}
-                  >
-                    {selectedMonitor.deviation.isOffRoute
-                      ? `LỆCH +${selectedMonitor.deviation.deviationMeters}m`
-                      : `Đúng tuyến (±${selectedMonitor.deviation.deviationMeters}m)`}
-                  </span>
+                  {selectedBus.status !== 'running' &&
+                  selectedBus.status !== 'delayed' &&
+                  !selectedMonitor.isOffRouteAlert ? (
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                      Chờ xuất bến
+                    </span>
+                  ) : (
+                    <span
+                      className={cn(
+                        'rounded-full px-2 py-0.5 font-mono text-[11px] font-bold',
+                        selectedMonitor.isOffRouteAlert
+                          ? 'bg-orange-100 text-orange-800'
+                          : 'bg-emerald-50 text-emerald-700'
+                      )}
+                    >
+                      {selectedMonitor.isOffRouteAlert
+                        ? `LỆCH +${selectedMonitor.deviation.deviationMeters}m`
+                        : `Đúng tuyến (±${selectedMonitor.deviation.deviationMeters}m)`}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
@@ -1194,9 +1225,16 @@ export function AdminLiveMonitor() {
                     <span className="truncate max-w-[165px]">
                       {selectedMonitor.nextStopName}
                     </span>
-                    {selectedMonitor.etaMinutes !== null && (
-                      <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10.5px] font-extrabold text-blue-700">
-                        ~{selectedMonitor.etaMinutes}p
+                    {selectedBus.status === 'running' ||
+                    selectedBus.status === 'delayed' ? (
+                      selectedMonitor.etaMinutes !== null && (
+                        <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[10.5px] font-extrabold text-blue-700">
+                          ~{selectedMonitor.etaMinutes}p
+                        </span>
+                      )
+                    ) : (
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10.5px] font-semibold text-slate-500">
+                        Chưa xuất bến
                       </span>
                     )}
                   </span>
@@ -1243,7 +1281,7 @@ export function AdminLiveMonitor() {
                     className="h-full rounded-full transition-all duration-500"
                     style={{
                       width: `${Math.max(4, Math.round(selectedBus.routeProgress * 100))}%`,
-                      backgroundColor: selectedMonitor.deviation.isOffRoute
+                      backgroundColor: selectedMonitor.isOffRouteAlert
                         ? '#EA580C'
                         : selectedRoute?.color ?? '#2563EB',
                     }}
