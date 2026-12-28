@@ -188,10 +188,10 @@ export function TopNav() {
   return (
     <>
       <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-2 px-4 sm:px-6">
+        <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-2 px-3 sm:px-6">
           {/* Logo & huy hiệu vai trò */}
-          <Link href={homeHref} className="flex min-w-0 shrink-0 items-center gap-2.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-amber-400 shadow-xs">
+          <Link href={homeHref} className="flex min-w-0 shrink-0 items-center gap-2 sm:gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-amber-400 shadow-xs sm:h-10 sm:w-10">
               <Bus className="h-5 w-5" />
             </div>
             <div className="min-w-0 leading-tight">
@@ -365,10 +365,13 @@ export function TopNav() {
               <button
                 type="button"
                 onClick={logout}
+                aria-label="Đăng xuất"
+                title="Đăng xuất"
                 className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-rose-200 bg-rose-50 px-2.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
               >
                 <LogOut className="h-4 w-4 shrink-0" />
-                <span>Đăng xuất</span>
+                <span className="sm:hidden">Thoát</span>
+                <span className="hidden sm:inline">Đăng xuất</span>
               </button>
             ) : (
               <Link
