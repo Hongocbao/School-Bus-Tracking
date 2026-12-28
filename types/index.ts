@@ -48,6 +48,8 @@ export interface GpsTrailPoint {
   heading: number;
   accuracy: number;
   updatedAt: number;
+  /** True nếu điểm này do OSRM Gap-Bridging tự động nội suy bám đường khi xe bị mất sóng GPS tạm thời */
+  interpolated?: boolean;
 }
 
 export interface GpsFilterStats {
@@ -232,6 +234,17 @@ export interface TripStopArrival {
 
 export type TripRecordSource = 'real_gps' | 'simulated' | 'sample';
 
+export interface TripGpsQualityStats {
+  /** Tỷ lệ % quãng đường có tín hiệu GPS thực tế (0 - 100) */
+  gpsCoveragePct: number;
+  /** Số khoảng mất sóng GPS đã được phát hiện & tự động nối bám đường */
+  bridgedSegmentsCount: number;
+  /** Tổng quãng đường (km) thuộc các đoạn mất GPS được tự động nối bù */
+  bridgedDistanceKm: number;
+  /** Thời gian mất tín hiệu GPS dài nhất (giây) trong chuyến */
+  maxGapSec: number;
+}
+
 export interface CompletedTripRecord {
   id: string;
   busId: string;
@@ -250,6 +263,10 @@ export interface CompletedTripRecord {
   maxSpeedKmh: number;
   pointsCount: number;
   source: TripRecordSource;
+  /** Chỉ số chất lượng & tự động nối đoạn mất GPS của chuyến đi */
+  gpsStats?: TripGpsQualityStats;
+  /** Danh sách ID các đoạn chuyến gốc nếu chuyến này được gộp từ nhiều đoạn bị gián đoạn */
+  stitchedFromIds?: string[];
   attendanceSummary: {
     total: number;
     boarded: number;

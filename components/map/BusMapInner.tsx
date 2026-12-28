@@ -685,7 +685,7 @@ export default function BusMapInner({
     onSelectAlternativeRoute,
   ]);
 
-  // 6. Vẽ vệt đường đi thực tế (Live GPS Trail Polyline — tách đoạn nếu có khoảng hở > 220m để KHÔNG BAO GIỜ nối xuyên lục địa!)
+  // 6. Vẽ vệt đường đi thực tế (Nét liền vàng cam = GPS đo thực tế | Nét đứt tím = Tự động nối bám đường OSRM khi mất sóng GPS)
   useEffect(() => {
     const trailGroup = trailLayerGroupRef.current;
     if (!trailGroup) return;
@@ -693,53 +693,118 @@ export default function BusMapInner({
 
     if (trailPoints.length === 0) return;
 
-    // Tách vệt thành các đoạn liên tục theo mặt đường (ngưỡng tối đa 220m giữa 2 đỉnh liên tiếp)
-    const segments: [number, number][][] = [];
-    let currentSeg: [number, number][] = [[trailPoints[0].lat, trailPoints[0].lng]];
+    type TrailRun = {
+      type: 'gps' | 'bridged';
+      coords: [number, number][];
+      distMeters: number;
+    };
+
+    const runs: TrailRun[] = [];
+    let currentType: 'gps' | 'bridged' = trailPoints[0].interpolated
+      ? 'bridged'
+      : 'gps';
+    let currentCoords: [number, number][] = [
+      [trailPoints[0].lat, trailPoints[0].lng],
+    ];
+    let currentDistM = 0;
+
+    const flushRun = () => {
+      if (currentCoords.length >= 2) {
+        runs.push({
+          type: currentType,
+          coords: currentCoords,
+          distMeters: Math.round(currentDistM),
+        });
+      }
+    };
 
     for (let i = 1; i < trailPoints.length; i++) {
       const prev = trailPoints[i - 1];
       const curr = trailPoints[i];
       const gapM = haversineDistanceKm(prev, curr) * 1000;
-      if (gapM > 220) {
-        if (currentSeg.length >= 2) {
-          segments.push(currentSeg);
-        }
-        currentSeg = [[curr.lat, curr.lng]];
+      const stepType: 'gps' | 'bridged' =
+        curr.interpolated || prev.interpolated ? 'bridged' : 'gps';
+
+      // Chỉ cắt rời nếu là bước nhảy GPS thô chưa được OSRM nối (> 350m) để tuyệt đối không vẽ xuyên nhà
+      if (stepType === 'gps' && gapM > 350) {
+        flushRun();
+        currentType = 'gps';
+        currentCoords = [[curr.lat, curr.lng]];
+        currentDistM = 0;
+        continue;
+      }
+
+      if (stepType !== currentType) {
+        // Giữ điểm giao nối `prev` làm đầu đoạn mới để nét liền cam & nét đứt tím khít nhau 100%
+        flushRun();
+        currentType = stepType;
+        currentCoords = [
+          [prev.lat, prev.lng],
+          [curr.lat, curr.lng],
+        ];
+        currentDistM = gapM;
       } else {
-        currentSeg.push([curr.lat, curr.lng]);
+        currentCoords.push([curr.lat, curr.lng]);
+        currentDistM += gapM;
       }
     }
-    if (currentSeg.length >= 2) {
-      segments.push(currentSeg);
-    }
+    flushRun();
 
-    segments.forEach((coords) => {
-      // Viền trắng làm nổi bật vệt GPS trên đường phố OSM
-      L.polyline(coords, {
+    runs.forEach((run) => {
+      const isBridged = run.type === 'bridged';
+
+      // Viền trắng nổi bật trên nền bản đồ OSM
+      L.polyline(run.coords, {
         color: '#FFFFFF',
-        weight: 8,
+        weight: isBridged ? 7.5 : 8,
         opacity: 0.9,
         lineCap: 'round',
         lineJoin: 'round',
         interactive: false,
       }).addTo(trailGroup);
 
-      const trailLine = L.polyline(coords, {
-        color: '#F59E0B',
-        weight: 5,
-        opacity: 0.96,
+      const trailLine = L.polyline(run.coords, {
+        color: isBridged ? '#7C3AED' : '#F59E0B',
+        weight: isBridged ? 4.5 : 5,
+        opacity: isBridged ? 0.92 : 0.96,
+        dashArray: isBridged ? '9 7' : undefined,
         lineCap: 'round',
         lineJoin: 'round',
         interactive: !pickMode,
       });
+
       if (!pickMode) {
+        const distLabel =
+          run.distMeters >= 1000
+            ? `${(run.distMeters / 1000).toFixed(2)} km`
+            : `${run.distMeters}m`;
         trailLine.bindTooltip(
-          `Vệt đường xe đã đi (${trailPoints.length} điểm bám đường)`,
+          isBridged
+            ? `Đoạn tự động nối bám đường khi mất GPS (~${distLabel})`
+            : `Vệt GPS đo thực tế (${trailPoints.length} điểm bám đường)`,
           { sticky: true }
         );
       }
       trailLine.addTo(trailGroup);
+
+      // Gắn nhãn nhỏ ở giữa đoạn tự nối nếu đoạn mất GPS >= 100m để minh bạch dữ liệu
+      if (isBridged && run.distMeters >= 100 && !pickMode) {
+        const midCoord = run.coords[Math.floor(run.coords.length / 2)];
+        const distBadge =
+          run.distMeters >= 1000
+            ? `${(run.distMeters / 1000).toFixed(1)} km`
+            : `${run.distMeters}m`;
+        L.marker(midCoord, {
+          icon: L.divIcon({
+            className: 'custom-gap-bridge-badge',
+            html: `<div style="transform:translate(-50%,-50%);padding:2px 7px;border-radius:999px;background:#5B21B6;color:#F5F3FF;border:1.5px solid #FFFFFF;font-size:10px;font-weight:800;white-space:nowrap;box-shadow:0 3px 8px rgba(91,33,182,0.35);">Tự nối mất GPS • ~${distBadge}</div>`,
+            iconSize: [0, 0],
+            iconAnchor: [0, 0],
+          }),
+          zIndexOffset: 240,
+          interactive: false,
+        }).addTo(trailGroup);
+      }
     });
 
     // Chấm xanh điểm xuất phát vệt đi

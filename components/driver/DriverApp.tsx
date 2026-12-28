@@ -238,6 +238,9 @@ export function DriverApp() {
   const noiseFilterRef = useRef<GpsNoiseFilter>(new GpsNoiseFilter());
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const wantWakeLockRef = useRef(false);
+  const processIncomingGpsRef = useRef<
+    ((position: GeolocationPosition, tripId: string) => void) | null
+  >(null);
 
   // Attendance filter
   const [studentSearch, setStudentSearch] = useState('');
@@ -447,7 +450,8 @@ export function DriverApp() {
           }
         });
       }
-      // Khi vừa mở sáng màn hình lại trong lúc đang phát GPS thật: chụp ngay 1 điểm mới để nối liền vệt đường
+      // Khi vừa mở sáng màn hình lại trong lúc đang phát GPS thật: chụp ngay 1 điểm mới
+      // và ĐẨY QUA GpsNoiseFilter (`processIncomingGpsRef`) để chặn điểm nhiễu trạm BTS ±200m!
       if (
         liveGpsActiveRef.current &&
         document.visibilityState === 'visible' &&
@@ -458,26 +462,7 @@ export function DriverApp() {
         navigator.geolocation.getCurrentPosition(
           (pos) => {
             const tripId = activeTripIdRef.current || generateTripId(busCode);
-            const payload: LiveGpsPayload = {
-              busId: busCode,
-              tripId,
-              lat: Number(pos.coords.latitude.toFixed(6)),
-              lng: Number(pos.coords.longitude.toFixed(6)),
-              speedKmh:
-                pos.coords.speed !== null && pos.coords.speed >= 0
-                  ? Number((pos.coords.speed * 3.6).toFixed(1))
-                  : lastLivePayload?.speedKmh ?? 0,
-              heading:
-                pos.coords.heading !== null && !Number.isNaN(pos.coords.heading)
-                  ? Math.round(pos.coords.heading)
-                  : lastLivePayload?.heading ?? bus.heading,
-              accuracy: Math.round(pos.coords.accuracy ?? 20),
-              status: 'running',
-              updatedAt: Date.now(),
-            };
-            setLastLivePayload(payload);
-            updateBusGps(bus.id, payload.lat, payload.lng, Math.round(payload.speedKmh));
-            void liveGpsService.publishLiveGps(payload, true);
+            processIncomingGpsRef.current?.(pos, tripId);
           },
           () => undefined,
           { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 }
@@ -497,8 +482,9 @@ export function DriverApp() {
 
   /**
    * Tự động lưu checkpoint hành trình vào Lịch sử (/history -> tripRecords/{tripId})
-   * định kỳ mỗi 20 giây hoặc mỗi 5 điểm mới để không bao giờ mất chuyến 30-60 phút
-   * kể cả khi tài xế quên bấm Kết thúc hoặc trình duyệt bị tắt đột ngột.
+   * định kỳ mỗi 20 giây hoặc mỗi 5 điểm mới.
+   * QUAN TRỌNG: CHỈ lưu chuỗi GPS GỐC đã lọc nhiễu (`rawPts`), TUYỆT ĐỐI không trộn `snappedTrailRef`
+   * để tránh đan xen timestamp nội suy gây zig-zag & sai quãng đường!
    */
   const persistAutoCheckpoint = useCallback(
     (tripId: string, force = false) => {
@@ -507,17 +493,24 @@ export function DriverApp() {
         trailPointsRef.current.length > 0
           ? trailPointsRef.current
           : liveGpsService.getLocalTrail(busCode, tripId);
-      const pts =
-        snappedTrailRef.current.length >= 2 ? snappedTrailRef.current : rawPts;
-      if (pts.length < 2) return;
+      if (rawPts.length < 2) return;
+
+      // Bỏ qua các phiên bấm nhầm quá ngắn (< 12s & < 30m) để không tạo chuyến rác trong /history
+      const spanSec =
+        rawPts.length >= 2
+          ? (rawPts[rawPts.length - 1].updatedAt - rawPts[0].updatedAt) / 1000
+          : 0;
+      const approxMeters = getPolylineLengthKm(rawPts) * 1000;
+      if (!force && spanSec < 12 && approxMeters < 30) return;
+      if (force && rawPts.length < 3 && approxMeters < 25) return;
 
       const now = Date.now();
       const timeOk = now - lastCheckpointMsRef.current >= 20_000;
-      const ptsOk = pts.length - lastCheckpointPtsRef.current >= 5;
+      const ptsOk = rawPts.length - lastCheckpointPtsRef.current >= 5;
       if (!force && !timeOk && !ptsOk) return;
 
       lastCheckpointMsRef.current = now;
-      lastCheckpointPtsRef.current = pts.length;
+      lastCheckpointPtsRef.current = rawPts.length;
 
       const latestSnap = trackingStore.getSnapshot();
       const latestBus = latestSnap.buses.find((b) => b.id === bus.id) ?? bus;
@@ -532,7 +525,7 @@ export function DriverApp() {
         route: latestRoute,
         stops: latestStops,
         students: latestSnap.students,
-        trailPoints: pts,
+        trailPoints: rawPts,
         source: 'real_gps',
         tripId,
         endedAt: now,
@@ -728,6 +721,10 @@ export function DriverApp() {
     [bus, busCode, persistAutoCheckpoint, route, routeStops, updateBusGps]
   );
 
+  useEffect(() => {
+    processIncomingGpsRef.current = processIncomingGpsPosition;
+  }, [processIncomingGpsPosition]);
+
   // Đăng ký (hoặc tự khởi động lại) watchPosition khi bị Android/iOS treo sau TIMEOUT
   const registerGeoWatch = useCallback(
     (tripId: string) => {
@@ -772,8 +769,11 @@ export function DriverApp() {
     [processIncomingGpsPosition]
   );
 
-  // Bắt đầu phát GPS thật ngoài đường (watchPosition + Watchdog chống treo + tự lưu /history mỗi 20s + Wake Lock)
-  const startRealGpsBroadcast = async (resumeTripId?: string) => {
+  // Bắt đầu phát GPS thật ngoài đường (watchPosition + Watchdog chống treo + tự động nối tiếp phiên bị ngắt <= 15p + Wake Lock)
+  const startRealGpsBroadcast = async (
+    resumeTripId?: string,
+    forceNewTrip = false
+  ) => {
     if (!bus) return;
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setGpsError('Trình duyệt trên thiết bị này không hỗ trợ Geolocation GPS.');
@@ -803,7 +803,28 @@ export function DriverApp() {
     noiseFilterRef.current.reset();
     setFilterStats(INITIAL_FILTER_STATS);
 
-    const tripId = resumeTripId || generateTripId(busCode);
+    // Tự động nối tiếp phiên chuyến nếu xe vừa bị gián đoạn GPS / tắt bật lại trong vòng 15 phút
+    let autoResumedFromRecent = false;
+    let resolvedTripId = resumeTripId;
+    let recentSeedTrail: GpsTrailPoint[] = [];
+
+    if (!resolvedTripId && !forceNewTrip) {
+      const recentTrip = tripHistoryService.findRecentResumableTrip(busCode, 15);
+      if (recentTrip) {
+        resolvedTripId = recentTrip.id;
+        recentSeedTrail = recentTrip.path.filter((p) => !p.interpolated);
+        autoResumedFromRecent = true;
+      } else if (
+        recoverableSession &&
+        recoverableSession.busId === bus.id &&
+        Date.now() - recoverableSession.startedAt <= 60 * 60 * 1000
+      ) {
+        resolvedTripId = recoverableSession.tripId;
+        autoResumedFromRecent = true;
+      }
+    }
+
+    const tripId = resolvedTripId || generateTripId(busCode);
     setActiveTripId(tripId);
     activeTripIdRef.current = tripId;
     setLiveGpsActive(true);
@@ -813,12 +834,16 @@ export function DriverApp() {
     lastCheckpointMsRef.current = 0;
     lastCheckpointPtsRef.current = 0;
 
-    if (resumeTripId) {
-      const merged = await liveGpsService.fetchRemoteHistory(busCode, tripId);
-      if (merged.length > 0) {
-        trailPointsRef.current = merged;
-        setTrailPoints(merged);
+    if (resolvedTripId) {
+      const remoteMerged = await liveGpsService.fetchRemoteHistory(busCode, tripId);
+      const combinedPrior = mergeTrailPoints(remoteMerged, recentSeedTrail);
+      if (combinedPrior.length > 0) {
+        trailPointsRef.current = combinedPrior;
+        setTrailPoints(combinedPrior);
       }
+    } else {
+      trailPointsRef.current = [];
+      setTrailPoints([]);
     }
 
     if (typeof window !== 'undefined') {
@@ -845,12 +870,16 @@ export function DriverApp() {
     const locked = await acquireWakeLock();
     pushToast({
       type: 'success',
-      title: resumeTripId
-        ? `Đang tiếp tục ghi GPS chuyến ${tripId}`
-        : `Đang phát GPS thật cho ${busCode}`,
-      description: locked
-        ? 'Đã bật Watchdog chống treo GPS & tự động lưu lịch sử mỗi 20s. Dùng "Màn hình tối OLED" (không bấm nút khóa máy) hoặc dùng App .apk để khóa màn hình!'
-        : 'Đã bật Watchdog chống treo GPS & tự động lưu /history mỗi 20s. Hãy giữ màn hình bật hoặc tải App Android (.apk) nếu cần khóa máy bỏ túi.',
+      title: autoResumedFromRecent
+        ? `Đã tự động nối tiếp chuyến đang chạy (${tripId})`
+        : resumeTripId
+          ? `Đang tiếp tục ghi GPS chuyến ${tripId}`
+          : `Đang phát GPS thật cho ${busCode}`,
+      description: autoResumedFromRecent
+        ? 'Đoạn mất sóng GPS sẽ được tự động nối liền bằng đường phố thật OSRM (nét đứt tím) khi có tín hiệu mới.'
+        : locked
+          ? 'Đã bật Watchdog chống treo GPS & tự động lưu lịch sử mỗi 20s. Dùng "Màn hình tối OLED" hoặc App .apk để khóa màn hình!'
+          : 'Đã bật Watchdog chống treo GPS & tự động lưu /history mỗi 20s. Hãy giữ màn hình bật hoặc tải App Android (.apk) nếu cần khóa máy bỏ túi.',
     });
 
     registerGeoWatch(tripId);
@@ -902,27 +931,32 @@ export function DriverApp() {
     }
   };
 
-  // Lưu vệt GPS đang chạy thật ngoài đường thành Dữ liệu mẫu thật (Lịch sử + Lộ trình chuẩn của tuyến)
+  // Lưu vệt GPS đang chạy thật ngoài đường thành Dữ liệu mẫu thật (Lịch sử luôn lưu GPS gốc sạch; Lộ trình tuyến dùng đường bám phố OSRM)
   const handleSaveRealGpsSample = async (syncAsRoutePath: boolean) => {
     if (!bus) return;
-    const latestTrail =
+    const rawLatestTrail =
+      trailPointsRef.current.length > 0 ? trailPointsRef.current : trailPoints;
+    const roadDisplayTrail =
       snappedTrailRef.current.length >= 2
         ? snappedTrailRef.current
-        : trailPointsRef.current.length > 0
-          ? trailPointsRef.current
-          : trailPoints;
+        : rawLatestTrail;
     setSavingFieldSample(true);
     try {
       const saved = await saveTripSnapshot({
         busId: bus.id,
         tripId: activeTripId || lastLivePayload?.tripId || undefined,
-        trailPoints: latestTrail,
+        trailPoints: rawLatestTrail,
         source:
           isThisBusSimulating && !liveGpsActive && filterStats.acceptedCount === 0
             ? 'simulated'
             : 'real_gps',
       });
-      if (syncAsRoutePath && bus.routeId && saved && saved.path.length >= 2) {
+      if (syncAsRoutePath && bus.routeId && roadDisplayTrail.length >= 2) {
+        await updateRouteWaypoints(
+          bus.routeId,
+          roadDisplayTrail.map((p) => ({ lat: p.lat, lng: p.lng }))
+        );
+      } else if (syncAsRoutePath && bus.routeId && saved && saved.path.length >= 2) {
         await updateRouteWaypoints(
           bus.routeId,
           saved.path.map((p) => ({ lat: p.lat, lng: p.lng }))
@@ -2709,12 +2743,11 @@ export function DriverApp() {
               : 'real_gps';
           const capturedTripId =
             activeTripId || lastLivePayload?.tripId || undefined;
+          // CHỈ truyền vệt GPS gốc sạch (tuyệt đối không truyền snappedTrailRef gây trộn timestamp!)
           const baseTrail =
-            snappedTrailRef.current.length >= 2
-              ? [...snappedTrailRef.current]
-              : trailPointsRef.current.length > 0
-                ? [...trailPointsRef.current]
-                : [...trailPoints];
+            trailPointsRef.current.length > 0
+              ? [...trailPointsRef.current]
+              : [...trailPoints];
 
           void (async () => {
             let finalTrail = baseTrail;

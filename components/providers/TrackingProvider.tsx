@@ -117,6 +117,7 @@ interface TrackingContextValue {
     trailPoints?: GpsTrailPoint[];
     source?: TripRecordSource;
   }) => Promise<CompletedTripRecord | null>;
+  stitchTripRecords: (tripIds: string[]) => Promise<CompletedTripRecord | null>;
   deleteTripRecord: (tripId: string) => Promise<void>;
   // Đăng ký & Phê duyệt tài khoản (Phụ huynh / Tài xế -> Admin)
   registeredAccounts: RegisteredAccount[];
@@ -558,8 +559,11 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
         const localTrail = resolvedTripId
           ? liveGpsService.getLocalTrail(busCode, resolvedTripId)
           : [];
+        const rawPassed = (options?.trailPoints ?? []).filter(
+          (p) => !p?.interpolated
+        );
         const resolvedTrail = mergeTrailPoints(
-          options?.trailPoints ?? [],
+          rawPassed,
           mergeTrailPoints(remoteTrail, localTrail)
         );
 
@@ -609,8 +613,9 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
         const localTrail = resolvedTripId
           ? liveGpsService.getLocalTrail(busCode, resolvedTripId)
           : [];
+        const rawPassed = (trailPoints ?? []).filter((p) => !p?.interpolated);
         const resolvedTrail = mergeTrailPoints(
-          trailPoints ?? [],
+          rawPassed,
           mergeTrailPoints(remoteTrail, localTrail)
         );
         const route = snap.routes.find((r) => r.id === bus.routeId) ?? null;
@@ -632,6 +637,30 @@ export function TrackingProvider({ children }: { children: React.ReactNode }) {
           description: `${record.totalDistanceKm} km • Tốc độ TB ${record.avgSpeedKmh} km/h • ${record.pointsCount} điểm GPS.`,
         });
         return record;
+      },
+      stitchTripRecords: async (tripIds) => {
+        const snap = trackingStore.getSnapshot();
+        const merged = await tripHistoryService.stitchTrips({
+          tripIds,
+          buses: snap.buses,
+          routes: snap.routes,
+          stops: snap.stops,
+          students: snap.students,
+        });
+        if (merged) {
+          pushToast({
+            type: 'success',
+            title: `Đã gộp ${tripIds.length} đoạn thành 1 hành trình liền mạch`,
+            description: `${merged.busPlate} • ${merged.totalDistanceKm} km • Tự nối ${merged.gpsStats?.bridgedSegmentsCount ?? 0} đoạn mất GPS theo mặt đường thật.`,
+          });
+        } else {
+          pushToast({
+            type: 'error',
+            title: 'Không thể gộp các chuyến đã chọn',
+            description: 'Vui lòng chọn ít nhất 2 đoạn chuyến của cùng 1 xe buýt.',
+          });
+        }
+        return merged;
       },
       deleteTripRecord: async (tripId) => {
         await tripHistoryService.deleteTrip(tripId);

@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
+  Activity,
   Calendar,
   CheckCircle2,
   Clock,
@@ -10,10 +11,12 @@ import {
   Download,
   Gauge,
   History,
+  Link2,
   MapPin,
   Pause,
   Play,
   Radio,
+  RefreshCw,
   RotateCcw,
   Route as RouteIcon,
   ShieldCheck,
@@ -26,8 +29,10 @@ import { useTracking } from '@/hooks/useTracking';
 import { BusMap } from '@/components/map/BusMap';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import {
+  findStitchableTripPairs,
   formatCompassDirection,
   getPolylineLengthKm,
+  SnappedTrailResult,
   snapTrailToRoads,
   toLiveBusCode,
   tripHistoryService,
@@ -102,10 +107,16 @@ export function TripHistoryReplay({
   const {
     snapshot,
     tripRecords,
+    stitchTripRecords,
     deleteTripRecord,
     updateRouteWaypoints,
     pushToast,
   } = useTracking();
+
+  // Luôn chủ động kéo lịch sử chuyến mới nhất từ Cloudflare Worker (/api/trips) khi mở trang
+  useEffect(() => {
+    void tripHistoryService.syncFromServerOnce();
+  }, []);
 
   // Xác định quyền xem xe theo RBAC nghiêm ngặt
   const allowedBusCodes = useMemo(() => {
@@ -142,6 +153,7 @@ export function TripHistoryReplay({
 
   const canSelectAnyBus = session?.role === 'admin' && !forceBusCodes;
   const canDelete = session?.role === 'admin';
+  const canStitch = session?.role === 'admin' || session?.role === 'driver';
 
   const [busFilter, setBusFilter] = useState<string>('all');
   const [sourceFilter, setSourceFilter] = useState<'all' | TripRecordSource>('all');
@@ -149,17 +161,20 @@ export function TripHistoryReplay({
   const [deletingTrip, setDeletingTrip] = useState<CompletedTripRecord | null>(
     null
   );
+  const [stitchingBusy, setStitchingBusy] = useState(false);
+  const [refreshingTrips, setRefreshingTrips] = useState(false);
+  const [stitchSelectIds, setStitchSelectIds] = useState<string[]>([]);
+  const [stitchSelectMode, setStitchSelectMode] = useState(false);
 
-  // Trạng thái phát lại (Playback) & Khớp đường phố thật (OSRM Road Snapping)
+  // Trạng thái phát lại (Playback) & Khớp đường phố thật + Tự nối mất GPS (OSRM Gap-Bridging)
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(2);
   const [cursorIndex, setCursorIndex] = useState(0);
   const [snapToRoadEnabled, setSnapToRoadEnabled] = useState(true);
   const [snappingRoad, setSnappingRoad] = useState(false);
-  const [snappedPath, setSnappedPath] = useState<GpsTrailPoint[] | null>(null);
-  const [snappedSource, setSnappedSource] = useState<
-    'osrm_match' | 'osrm_route' | 'raw'
-  >('raw');
+  const [snappedResult, setSnappedResult] = useState<SnappedTrailResult | null>(
+    null
+  );
 
   // Lọc danh sách chuyến theo đúng phân quyền
   const scopedTrips = useMemo(() => {
@@ -182,6 +197,12 @@ export function TripHistoryReplay({
     });
   }, [tripRecords, allowedBusCodes, canSelectAnyBus, busFilter, sourceFilter]);
 
+  // Tự động phát hiện các đoạn chuyến bị ngắt gần nhau để gợi ý gộp 1 chạm
+  const stitchablePairs = useMemo(
+    () => (canStitch ? findStitchableTripPairs(scopedTrips) : []),
+    [canStitch, scopedTrips]
+  );
+
   // Tự chọn chuyến đầu tiên nếu chưa chọn hoặc chuyến đang chọn bị lọc mất
   useEffect(() => {
     if (
@@ -197,12 +218,11 @@ export function TripHistoryReplay({
   const selectedTrip =
     scopedTrips.find((t) => t.id === selectedTripId) ?? scopedTrips[0] ?? null;
 
-  // Tự động khớp đường đi thực tế (kể cả khi tài xế đi tuyến khác so với Admin thiết kế) bám sát đường phố thật OSRM
+  // Tự động khớp đường đi thực tế + tự động nối các khoảng hở mất GPS theo mặt đường phố thật OSRM
   useEffect(() => {
     let cancelled = false;
     if (!selectedTrip || selectedTrip.path.length < 2) {
-      setSnappedPath(null);
-      setSnappedSource('raw');
+      setSnappedResult(null);
       setSnappingRoad(false);
       return;
     }
@@ -210,10 +230,8 @@ export function TripHistoryReplay({
     void snapTrailToRoads(selectedTrip.path)
       .then((res) => {
         if (cancelled) return;
-        setSnappedPath(res.points);
-        setSnappedSource(res.source);
+        setSnappedResult(res);
         setCursorIndex((prev) => {
-          // Nếu đang ở cuối đường cũ thì giữ ở cuối đường mới
           if (prev >= selectedTrip.path.length - 1 || prev === 0) {
             return Math.max(0, res.points.length - 1);
           }
@@ -228,19 +246,115 @@ export function TripHistoryReplay({
     };
   }, [selectedTrip]);
 
+  const snappedPath = snappedResult?.points ?? null;
+  const snappedSource = snappedResult?.source ?? 'raw';
+
   const activePath = useMemo(() => {
     if (!selectedTrip) return [];
     if (snapToRoadEnabled) {
       if (snappedPath && snappedPath.length >= 2) {
         return snappedPath;
       }
-      // Trong khi đang chờ OSRM bám đường (~250ms), giữ điểm xuất phát thay vì chớp đường thẳng xuyên nhà
       if (snappingRoad && selectedTrip.path.length > 0) {
         return [selectedTrip.path[0]];
       }
     }
     return selectedTrip.path;
   }, [selectedTrip, snapToRoadEnabled, snappedPath, snappingRoad]);
+
+  const gpsCoveragePct =
+    snappedResult?.gpsCoveragePct ?? selectedTrip?.gpsStats?.gpsCoveragePct ?? 100;
+  const bridgedSegmentsCount =
+    snappedResult?.bridgedSegmentsCount ??
+    selectedTrip?.gpsStats?.bridgedSegmentsCount ??
+    0;
+  const bridgedDistanceKm =
+    snappedResult?.bridgedDistanceKm ??
+    selectedTrip?.gpsStats?.bridgedDistanceKm ??
+    0;
+
+  // Dữ liệu biểu đồ tốc độ theo thời gian (Speed Profile SVG)
+  const speedChartData = useMemo(() => {
+    if (activePath.length < 2) return null;
+    const maxSpd = Math.max(
+      40,
+      Math.ceil(Math.max(...activePath.map((p) => p.speedKmh || 0)) / 10) * 10
+    );
+    const width = 640;
+    const height = 96;
+    const padX = 6;
+    const padY = 10;
+    const innerW = width - padX * 2;
+    const innerH = height - padY * 2;
+
+    const coords = activePath.map((pt, idx) => {
+      const x = padX + (idx / (activePath.length - 1)) * innerW;
+      const clampedSpd = Math.max(0, Math.min(maxSpd, pt.speedKmh || 0));
+      const y = padY + innerH - (clampedSpd / maxSpd) * innerH;
+      return { x, y, spd: clampedSpd, interpolated: Boolean(pt.interpolated) };
+    });
+
+    const lineD = coords
+      .map((c, idx) => `${idx === 0 ? 'M' : 'L'}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+      .join(' ');
+    const areaD = `${lineD} L${coords[coords.length - 1].x.toFixed(1)},${(
+      height - padY
+    ).toFixed(1)} L${coords[0].x.toFixed(1)},${(height - padY).toFixed(1)} Z`;
+
+    // Các vùng mất GPS được tự nối (tô tím nhạt trên biểu đồ)
+    const bridgedRects: Array<{ x1: number; x2: number }> = [];
+    let openStart: number | null = null;
+    for (let i = 0; i < coords.length; i++) {
+      if (coords[i].interpolated && openStart === null) {
+        openStart = coords[Math.max(0, i - 1)].x;
+      } else if (!coords[i].interpolated && openStart !== null) {
+        bridgedRects.push({ x1: openStart, x2: coords[i].x });
+        openStart = null;
+      }
+    }
+    if (openStart !== null) {
+      bridgedRects.push({ x1: openStart, x2: coords[coords.length - 1].x });
+    }
+
+    return { width, height, padY, maxSpd, coords, lineD, areaD, bridgedRects };
+  }, [activePath]);
+
+  const handleStitchPair = async (ids: string[]) => {
+    if (stitchingBusy || ids.length < 2) return;
+    setStitchingBusy(true);
+    try {
+      const merged = await stitchTripRecords(ids);
+      if (merged) {
+        setSelectedTripId(merged.id);
+        setSnappedResult(null);
+        setStitchSelectIds([]);
+        setStitchSelectMode(false);
+      }
+    } finally {
+      setStitchingBusy(false);
+    }
+  };
+
+  const handleRefreshTrips = async () => {
+    if (refreshingTrips) return;
+    setRefreshingTrips(true);
+    try {
+      const ok = await tripHistoryService.syncFromServerOnce();
+      pushToast(
+        ok
+          ? {
+              type: 'success',
+              title: 'Đã cập nhật lịch sử chuyến mới nhất từ máy chủ',
+            }
+          : {
+              type: 'warning',
+              title: 'Không thể kết nối máy chủ lịch sử lúc này',
+            }
+      );
+    } finally {
+      setRefreshingTrips(false);
+    }
+  };
 
   // Vòng lặp phát lại mượt mà dọc theo tọa độ bám đường phố thật
   useEffect(() => {
@@ -261,7 +375,7 @@ export function TripHistoryReplay({
   const handleSelectTrip = (trip: CompletedTripRecord) => {
     setSelectedTripId(trip.id);
     setIsPlaying(false);
-    setSnappedPath(null);
+    setSnappedResult(null);
     setCursorIndex(Math.max(0, trip.path.length - 1));
   };
 
@@ -371,6 +485,38 @@ export function TripHistoryReplay({
               Phạm vi xe của bạn: {allowedBusCodes.join(', ')}
             </span>
           )}
+          <button
+            type="button"
+            disabled={refreshingTrips}
+            onClick={() => void handleRefreshTrips()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 transition hover:border-amber-400 hover:bg-amber-50/60 disabled:opacity-60"
+          >
+            <RefreshCw
+              className={cn(
+                'h-3.5 w-3.5 text-amber-600',
+                refreshingTrips && 'animate-spin'
+              )}
+            />
+            <span>{refreshingTrips ? 'Đang tải...' : 'Làm mới'}</span>
+          </button>
+          {canStitch && scopedTrips.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => {
+                setStitchSelectMode((v) => !v);
+                setStitchSelectIds([]);
+              }}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition',
+                stitchSelectMode
+                  ? 'border-violet-400 bg-violet-600 text-white'
+                  : 'border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100'
+              )}
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              <span>{stitchSelectMode ? 'Hủy chọn gộp' : 'Gộp chuyến bị ngắt'}</span>
+            </button>
+          )}
           <Link
             href={`/track?bus=${encodeURIComponent(
               selectedTrip?.busCode ?? allowedBusCodes[0] ?? 'BUS-01'
@@ -382,6 +528,64 @@ export function TripHistoryReplay({
           </Link>
         </div>
       </div>
+
+      {/* Gợi ý gộp 1 chạm khi phát hiện các đoạn chuyến bị ngắt sóng gần nhau của cùng 1 xe */}
+      {canStitch && stitchablePairs.length > 0 && !stitchSelectMode && (
+        <div className="flex flex-col justify-between gap-2.5 rounded-2xl border border-violet-200 bg-violet-50/80 px-4 py-3 sm:flex-row sm:items-center">
+          <div className="flex items-start gap-2.5 text-xs text-violet-950">
+            <Link2 className="mt-0.5 h-4 w-4 shrink-0 text-violet-600" />
+            <div>
+              <p className="font-extrabold">
+                Phát hiện {stitchablePairs.length} cặp đoạn chuyến bị ngắt GPS có thể nối liền (
+                {stitchablePairs[0].older.busCode} — {stitchablePairs[0].older.busPlate})
+              </p>
+              <p className="mt-0.5 text-[11.5px] text-violet-800">
+                Đoạn <code className="font-mono">{stitchablePairs[0].older.id}</code> và{' '}
+                <code className="font-mono">{stitchablePairs[0].newer.id}</code> cách nhau{' '}
+                <strong>{stitchablePairs[0].gapMinutes} phút</strong> (~
+                {stitchablePairs[0].gapMeters}m). Bấm để tự động gộp thành 1 hành trình liền mạch theo mặt đường thật!
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={stitchingBusy}
+            onClick={() =>
+              void handleStitchPair([
+                stitchablePairs[0].older.id,
+                stitchablePairs[0].newer.id,
+              ])
+            }
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-2xs transition hover:bg-violet-700 disabled:opacity-60"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            <span>{stitchingBusy ? 'Đang gộp...' : 'Gộp ngay thành 1 chuyến'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Thanh xác nhận khi bật chế độ tự chọn nhiều đoạn để gộp */}
+      {stitchSelectMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-violet-300 bg-violet-50 px-4 py-3 text-xs">
+          <span className="font-bold text-violet-950">
+            Tick chọn ít nhất 2 đoạn chuyến của cùng 1 xe ở cột bên trái (đã chọn{' '}
+            <strong>{stitchSelectIds.length}</strong> đoạn) để nối liền bằng OSRM Gap-Bridging.
+          </span>
+          <button
+            type="button"
+            disabled={stitchSelectIds.length < 2 || stitchingBusy}
+            onClick={() => void handleStitchPair(stitchSelectIds)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 font-extrabold text-white hover:bg-violet-700 disabled:opacity-50"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            <span>
+              {stitchingBusy
+                ? 'Đang gộp & đồng bộ...'
+                : `Xác nhận gộp (${stitchSelectIds.length} đoạn)`}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Bộ lọc nhanh */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
@@ -476,6 +680,35 @@ export function TripHistoryReplay({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2">
+                      {stitchSelectMode && trip.source !== 'sample' && (
+                        <input
+                          type="checkbox"
+                          checked={stitchSelectIds.includes(trip.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setStitchSelectIds((prev) => {
+                              if (!checked) return prev.filter((id) => id !== trip.id);
+                              // Chỉ cho chọn cùng 1 mã xe buýt
+                              const firstPicked = scopedTrips.find((t) => t.id === prev[0]);
+                              if (
+                                firstPicked &&
+                                toLiveBusCode(firstPicked.busCode) !==
+                                  toLiveBusCode(trip.busCode)
+                              ) {
+                                pushToast({
+                                  type: 'warning',
+                                  title: 'Chỉ có thể gộp các đoạn của cùng 1 xe buýt',
+                                });
+                                return prev;
+                              }
+                              return [...prev, trip.id];
+                            });
+                          }}
+                          aria-label={`Chọn chuyến ${trip.id} để gộp`}
+                          className="h-4 w-4 rounded border-violet-300 accent-violet-600"
+                        />
+                      )}
                       <span
                         className="rounded-lg px-2 py-0.5 font-mono text-xs font-extrabold text-white"
                         style={{ backgroundColor: trip.routeColor || '#0F172A' }}
@@ -682,7 +915,7 @@ export function TripHistoryReplay({
                     <button
                       type="button"
                       onClick={() => {
-                        tripHistoryService.exportTripCsv(selectedTrip);
+                        tripHistoryService.exportTripCsv(selectedTrip, activePath);
                         pushToast({
                           type: 'success',
                           title: 'Đã xuất file CSV hành trình chuyến xe',
@@ -692,6 +925,21 @@ export function TripHistoryReplay({
                     >
                       <Download className="h-3.5 w-3.5 text-emerald-600" />
                       <span>Xuất CSV</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        tripHistoryService.exportTripGpx(selectedTrip, activePath);
+                        pushToast({
+                          type: 'success',
+                          title: 'Đã xuất file GPX chuẩn GIS (Google Earth / QGIS)',
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-1.5 text-xs font-bold text-violet-800 hover:bg-violet-100"
+                    >
+                      <Download className="h-3.5 w-3.5 text-violet-600" />
+                      <span>Xuất GPX</span>
                     </button>
 
                     {canDelete && (
@@ -704,6 +952,46 @@ export function TripHistoryReplay({
                         <span>Xóa</span>
                       </button>
                     )}
+                  </div>
+                </div>
+
+                {/* Thanh chú giải minh bạch dữ liệu GPS thật vs Đoạn tự nối khi mất sóng */}
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/90 px-3 py-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-3 text-slate-700">
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <span className="h-1.5 w-5 rounded-full bg-amber-500" />
+                      GPS đo thực tế
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-violet-800">
+                      <span className="w-5 border-t-2 border-dashed border-violet-600" />
+                      Tự nối bám đường lúc mất GPS (OSRM)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={cn(
+                        'rounded-full px-2.5 py-0.5 font-mono font-bold',
+                        gpsCoveragePct >= 90
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : gpsCoveragePct >= 70
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-violet-100 text-violet-800'
+                      )}
+                    >
+                      Độ phủ GPS: {gpsCoveragePct}%
+                    </span>
+                    {bridgedSegmentsCount > 0 && (
+                      <span className="rounded-full bg-violet-100 px-2.5 py-0.5 font-bold text-violet-800">
+                        Đã tự nối {bridgedSegmentsCount} đoạn mất sóng (+
+                        {bridgedDistanceKm} km)
+                      </span>
+                    )}
+                    {selectedTrip.stitchedFromIds &&
+                      selectedTrip.stitchedFromIds.length > 1 && (
+                        <span className="rounded-full bg-blue-100 px-2.5 py-0.5 font-bold text-blue-800">
+                          Đã gộp từ {selectedTrip.stitchedFromIds.length} đoạn
+                        </span>
+                      )}
                   </div>
                 </div>
 
@@ -833,6 +1121,109 @@ export function TripHistoryReplay({
                         </span>
                       </div>
                     </div>
+
+                    {/* Biểu đồ tốc độ theo thời gian (Speed Profile — nhấp trực tiếp để tua đến thời điểm đó) */}
+                    {speedChartData && (
+                      <div className="mt-3.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="flex items-center gap-1.5 font-bold text-slate-200">
+                            <Activity className="h-3.5 w-3.5 text-amber-400" />
+                            Biểu đồ tốc độ hành trình (km/h) — nhấp vào đồ thị để tua nhanh
+                          </span>
+                          <span className="font-mono text-[10.5px] text-slate-400">
+                            Đỉnh: {selectedTrip.maxSpeedKmh} km/h • TB:{' '}
+                            {selectedTrip.avgSpeedKmh} km/h
+                            {activePoint?.interpolated
+                              ? ' • Đang qua đoạn tự nối mất GPS'
+                              : ''}
+                          </span>
+                        </div>
+                        <svg
+                          viewBox={`0 0 ${speedChartData.width} ${speedChartData.height}`}
+                          role="img"
+                          aria-label="Biểu đồ tốc độ xe buýt theo thời gian"
+                          className="h-24 w-full cursor-pointer select-none overflow-visible"
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const frac = Math.max(
+                              0,
+                              Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))
+                            );
+                            setIsPlaying(false);
+                            setCursorIndex(
+                              Math.round(frac * Math.max(0, activePath.length - 1))
+                            );
+                          }}
+                        >
+                          <defs>
+                            <linearGradient id="speedAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.45" />
+                              <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.02" />
+                            </linearGradient>
+                          </defs>
+                          {/* Các vùng tự động nối đoạn mất GPS */}
+                          {speedChartData.bridgedRects.map((r, i) => (
+                            <rect
+                              key={i}
+                              x={r.x1}
+                              y={speedChartData.padY}
+                              width={Math.max(3, r.x2 - r.x1)}
+                              height={speedChartData.height - speedChartData.padY * 2}
+                              fill="#7C3AED"
+                              opacity={0.28}
+                              rx={2}
+                            />
+                          ))}
+                          {/* Đường lưới tham chiếu 50% */}
+                          <line
+                            x1={6}
+                            x2={speedChartData.width - 6}
+                            y1={speedChartData.height / 2}
+                            y2={speedChartData.height / 2}
+                            stroke="#334155"
+                            strokeDasharray="4 4"
+                            strokeWidth={1}
+                          />
+                          <path d={speedChartData.areaD} fill="url(#speedAreaGrad)" />
+                          <path
+                            d={speedChartData.lineD}
+                            fill="none"
+                            stroke="#F59E0B"
+                            strokeWidth={2}
+                            strokeLinejoin="round"
+                          />
+                          {/* Con trỏ vị trí hiện tại */}
+                          {(() => {
+                            const cur =
+                              speedChartData.coords[
+                                Math.min(cursorIndex, speedChartData.coords.length - 1)
+                              ];
+                            if (!cur) return null;
+                            return (
+                              <>
+                                <line
+                                  x1={cur.x}
+                                  x2={cur.x}
+                                  y1={4}
+                                  y2={speedChartData.height - 6}
+                                  stroke="#38BDF8"
+                                  strokeWidth={1.5}
+                                  strokeDasharray="3 3"
+                                />
+                                <circle
+                                  cx={cur.x}
+                                  cy={cur.y}
+                                  r={4.5}
+                                  fill={cur.interpolated ? '#A78BFA' : '#FBBF24'}
+                                  stroke="#0F172A"
+                                  strokeWidth={1.5}
+                                />
+                              </>
+                            );
+                          })()}
+                        </svg>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

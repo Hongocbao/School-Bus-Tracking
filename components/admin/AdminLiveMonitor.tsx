@@ -197,37 +197,63 @@ export function AdminLiveMonitor() {
                 ? 'running'
                 : 'stopped';
 
-      const connection = evaluateConnectionHealth(
+      const rawConnection = evaluateConnectionHealth(
         lastTimestampMs,
         nowMs,
         effectiveStatus
       );
 
-      // Chỉ bật cảnh báo mất kết nối khi xe đang chạy chuyến, hoặc đang giả lập mất kết nối,
-      // hoặc từng có tín hiệu live chưa kết thúc chuyến bị gián đoạn > 30s
+      // Nếu xe đã dừng/không truyền GPS quá 45 phút từ ca trước (không phải đang bấm mô phỏng mất sóng),
+      // tự coi là "Đã kết ca / Chờ khởi hành" thay vì treo cảnh báo đỏ "Mất GPS" mãi trên bảng điều khiển!
+      const isStaleFromOldShift =
+        simMode !== 'disconnected' &&
+        rawConnection.secondsAgo !== null &&
+        rawConnection.secondsAgo > 45 * 60;
+
+      const connection: ConnectionHealthResult = isStaleFromOldShift
+        ? {
+            state: 'waiting',
+            secondsAgo: rawConnection.secondsAgo,
+            isLost: false,
+            label: 'Đã kết ca / Chờ khởi hành',
+            lastUpdatedMs: rawConnection.lastUpdatedMs,
+          }
+        : rawConnection;
+
+      // Chỉ bật cảnh báo mất kết nối khi xe đang chạy trong ca (hoặc đang mô phỏng mất sóng)
       const isConnectionLostAlert =
         simMode === 'disconnected' ||
-        (connection.isLost &&
+        (!isStaleFromOldShift &&
+          connection.isLost &&
           (mergedBus.tripStatus === 'in_progress' ||
             (livePayload !== null && livePayload.status !== 'completed')));
 
+      const displayBus: Bus = isStaleFromOldShift
+        ? {
+            ...mergedBus,
+            status: mergedBus.status === 'maintenance' ? 'maintenance' : 'idle',
+            tripStatus: 'not_started',
+            speedKmh: 0,
+          }
+        : mergedBus;
+
       const deviation = evaluateRouteDeviation(
-        { lat: mergedBus.currentLat, lng: mergedBus.currentLng },
+        { lat: displayBus.currentLat, lng: displayBus.currentLng },
         route,
         stops
       );
 
       const nextStop =
-        stops[mergedBus.currentStopIndex] ?? stops[stops.length - 1];
+        stops[displayBus.currentStopIndex] ?? stops[stops.length - 1];
       const eta = calculateEtaToStop(
-        mergedBus,
+        displayBus,
         route ?? undefined,
         stops,
         nextStop
       );
 
       return {
-        bus: mergedBus,
+        bus: displayBus,
         busCode,
         livePayload,
         connection,

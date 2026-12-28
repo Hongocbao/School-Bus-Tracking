@@ -5,6 +5,7 @@ import { GpsTrailPoint } from '@/types';
 import {
   getPolylineLengthKm,
   haversineDistanceKm,
+  isGpsDropoutGap,
   snapSegmentToRoad,
   snapTrailToRoads,
 } from '@/services';
@@ -23,12 +24,11 @@ function compactRoadTrail(points: GpsTrailPoint[]): GpsTrailPoint[] {
 }
 
 /**
- * Hook "Đi tới đâu — ghi & vẽ đường bám sát đường phố thật OSRM tới đó":
- * - Khi có điểm GPS mới đến từng giây, KHÔNG hủy/reset timer (khác debounce cũ), mà nối tiếp ngay
- *   chặng (điểm cũ -> điểm mới) theo đúng lòng đường OpenStreetMap qua OSRM (`snapSegmentToRoad`).
- * - Khi mới mở bản đồ đã có sẵn N điểm lịch sử, khớp nguyên vệt một lần qua `snapTrailToRoads`
- *   (chunked OSRM routing) rồi tiếp tục nối tăng dần theo từng mét xe chạy.
- * - Không bao giờ chớp đường thẳng "xuyên lục địa" qua nhà dân/sông ngòi trong lúc chờ OSRM.
+ * Hook "Đi tới đâu — ghi & vẽ đường bám sát đường phố thật OSRM tới đó + Tự nối đoạn mất GPS":
+ * - Khi có điểm GPS mới đến từng giây, nối tiếp ngay chặng vừa đi theo đúng lòng đường OSM (`snapSegmentToRoad`).
+ * - Khi vừa hồi GPS sau hầm/gầm cầu/mất sóng (`isGpsDropoutGap`), tự động nối bám đường OSRM và gắn cờ `interpolated: true`
+ *   để bản đồ hiển thị nét đứt tím minh bạch nối liền 2 đầu đoạn thật!
+ * - Nếu lúc hồi GPS mạng 4G tạm chập chờn khiến OSRM lỗi, tự đặt cờ `needsRebridge` và tự động nối bù ngay khi mạng hồi lại.
  */
 export function useIncrementalRoadTrail(
   rawPoints: GpsTrailPoint[],
@@ -37,6 +37,8 @@ export function useIncrementalRoadTrail(
   const [roadTrail, setRoadTrail] = useState<GpsTrailPoint[]>([]);
   const [isSnapping, setIsSnapping] = useState(false);
   const [isRoadSnapped, setIsRoadSnapped] = useState(false);
+  const [bridgedSegmentsCount, setBridgedSegmentsCount] = useState(0);
+  const [onlinePulse, setOnlinePulse] = useState(0);
 
   const latestRawRef = useRef<GpsTrailPoint[]>(rawPoints);
   const processedCountRef = useRef<number>(0);
@@ -45,13 +47,25 @@ export function useIncrementalRoadTrail(
   const accumulatedRef = useRef<GpsTrailPoint[]>([]);
   const runningRef = useRef<boolean>(false);
   const unmountedRef = useRef<boolean>(false);
+  const needsRebridgeRef = useRef<boolean>(false);
 
   latestRawRef.current = rawPoints;
 
   useEffect(() => {
     unmountedRef.current = false;
+    const handleOnline = () => {
+      if (needsRebridgeRef.current) {
+        setOnlinePulse((v) => v + 1);
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+    }
     return () => {
       unmountedRef.current = true;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline);
+      }
     };
   }, []);
 
@@ -63,9 +77,11 @@ export function useIncrementalRoadTrail(
       lastAnchorPointRef.current = null;
       firstPointSigRef.current = '';
       accumulatedRef.current = [];
+      needsRebridgeRef.current = false;
       setRoadTrail([]);
       setIsRoadSnapped(false);
       setIsSnapping(false);
+      setBridgedSegmentsCount(0);
       return;
     }
 
@@ -83,6 +99,8 @@ export function useIncrementalRoadTrail(
       processedCountRef.current = 0;
       lastAnchorPointRef.current = null;
       accumulatedRef.current = [];
+      needsRebridgeRef.current = false;
+      setBridgedSegmentsCount(0);
       if (rawPoints.length === 1) {
         accumulatedRef.current = [rawPoints[0]];
         processedCountRef.current = 1;
@@ -101,7 +119,6 @@ export function useIncrementalRoadTrail(
       return;
     }
 
-    // Nếu đã có vòng xử lý đang chạy, vòng đó sẽ tự đọc latestRawRef ở lượt tiếp theo (không bao giờ mất/hủy điểm!)
     if (runningRef.current) return;
 
     const drainQueue = async () => {
@@ -112,10 +129,16 @@ export function useIncrementalRoadTrail(
         while (!unmountedRef.current) {
           const currentRaw = latestRawRef.current;
           if (!currentRaw || currentRaw.length < 2) break;
-          if (processedCountRef.current >= currentRaw.length) break;
 
-          // Trường hợp 1: Chưa có vệt đường nền (mới mở trang hoặc nhảy một lúc nhiều điểm > 6)
+          // Nếu trước đó có đoạn mất sóng chưa nối OSRM được (do tạm rớt 4G), nối bù lại toàn vệt ngay khi có mạng!
+          const forceFullRebridge = needsRebridgeRef.current;
+          if (!forceFullRebridge && processedCountRef.current >= currentRaw.length) {
+            break;
+          }
+
+          // Trường hợp 1: Chưa có vệt đường nền, mới nhảy nhiều điểm > 6, hoặc cần nối bù sau mất mạng
           if (
+            forceFullRebridge ||
             accumulatedRef.current.length < 2 ||
             currentRaw.length - processedCountRef.current > 6
           ) {
@@ -123,7 +146,6 @@ export function useIncrementalRoadTrail(
             const res = await snapTrailToRoads(currentRaw);
             if (unmountedRef.current) return;
 
-            // Đảm bảo vẫn cùng chuyến đó (không bị reset giữa chừng)
             const checkFirst = latestRawRef.current[0];
             if (!checkFirst) break;
             const checkSig = `${checkFirst.lat.toFixed(
@@ -136,12 +158,17 @@ export function useIncrementalRoadTrail(
             accumulatedRef.current = compactRoadTrail(res.points);
             processedCountRef.current = targetLen;
             lastAnchorPointRef.current = currentRaw[targetLen - 1];
+            needsRebridgeRef.current = res.source === 'raw';
             setRoadTrail([...accumulatedRef.current]);
             setIsRoadSnapped(res.source !== 'raw');
+            setBridgedSegmentsCount(res.bridgedSegmentsCount);
+            if (forceFullRebridge && processedCountRef.current >= latestRawRef.current.length) {
+              break;
+            }
             continue;
           }
 
-          // Trường hợp 2: Đang chạy thực tế từng điểm — nối ngay chặng vừa đi qua OSRM (đi tới đâu vẽ bám đường tới đó!)
+          // Trường hợp 2: Chạy thực tế từng điểm — nối ngay chặng vừa đi (kể cả vừa hồi sau mất sóng GPS!)
           const fromPt =
             lastAnchorPointRef.current ??
             currentRaw[Math.max(0, processedCountRef.current - 1)];
@@ -150,33 +177,44 @@ export function useIncrementalRoadTrail(
           const movedM = haversineDistanceKm(fromPt, toPt) * 1000;
 
           if (movedM < 8) {
-            // Di chuyển quá nhỏ (< 8m) -> bỏ qua gọi OSRM để tránh rung nhiễu tại chỗ
             processedCountRef.current = currentRaw.length;
             continue;
           }
 
-          const snappedLeg = await snapSegmentToRoad(fromPt, toPt);
+          const isGap = isGpsDropoutGap(fromPt, toPt);
+          const snappedLeg = await snapSegmentToRoad(fromPt, toPt, {
+            isGapBridge: isGap,
+          });
           if (unmountedRef.current) return;
 
           if (snappedLeg && snappedLeg.length >= 2) {
+            // Điểm cuối cùng `toPt` là điểm GPS thật vừa hồi lại -> đảm bảo interpolated=false ở điểm neo cuối
+            const finalLeg = snappedLeg.map((pt, idx) =>
+              idx === snappedLeg.length - 1 ? { ...pt, interpolated: false } : pt
+            );
             const appended =
               accumulatedRef.current.length > 0
-                ? [...accumulatedRef.current, ...snappedLeg.slice(1)]
-                : snappedLeg;
+                ? [...accumulatedRef.current, ...finalLeg.slice(1)]
+                : finalLeg;
             accumulatedRef.current = compactRoadTrail(appended);
             lastAnchorPointRef.current = toPt;
             processedCountRef.current = nextIdx + 1;
             setRoadTrail([...accumulatedRef.current]);
             setIsRoadSnapped(true);
+            if (isGap) {
+              setBridgedSegmentsCount((c) => c + 1);
+            }
           } else {
-            // Chỉ nối trực tiếp nếu đoạn rất ngắn (< 45m, cùng 1 đoạn đường thẳng) khi mất mạng;
-            // nếu > 45m mà OSRM tạm lỗi mạng thì giữ nguyên đầu đường chứ KHÔNG nối thẳng xuyên nhà!
+            // Nếu đoạn ngắn (<= 45m) tạm nối thẳng; nếu là khoảng đứt dài mà OSRM tạm rớt mạng
+            // thì đánh dấu `needsRebridgeRef` để tự động nối bám đường lại ngay khi mạng 4G hồi!
             if (movedM <= 45) {
               accumulatedRef.current = compactRoadTrail([
                 ...accumulatedRef.current,
-                toPt,
+                { ...toPt, interpolated: false },
               ]);
               setRoadTrail([...accumulatedRef.current]);
+            } else {
+              needsRebridgeRef.current = true;
             }
             lastAnchorPointRef.current = toPt;
             processedCountRef.current = nextIdx + 1;
@@ -189,7 +227,7 @@ export function useIncrementalRoadTrail(
     };
 
     void drainQueue();
-  }, [rawPoints, enabled]);
+  }, [rawPoints, enabled, onlinePulse]);
 
   const distanceKm = useMemo(
     () => Number(getPolylineLengthKm(roadTrail).toFixed(2)),
@@ -200,6 +238,7 @@ export function useIncrementalRoadTrail(
     roadTrail,
     isSnapping,
     isRoadSnapped,
+    bridgedSegmentsCount,
     distanceKm,
   };
 }

@@ -35,10 +35,26 @@ interface OsrmResponse {
 const OSRM_BASE = 'https://router.project-osrm.org/route/v1/driving';
 const OSRM_MATCH_BASE = 'https://router.project-osrm.org/match/v1/driving';
 
+export interface BridgedGapInfo {
+  fromLat: number;
+  fromLng: number;
+  toLat: number;
+  toLng: number;
+  midLat: number;
+  midLng: number;
+  distanceMeters: number;
+  durationSec: number;
+}
+
 export interface SnappedTrailResult {
   points: GpsTrailPoint[];
   distanceKm: number;
   source: 'osrm_match' | 'osrm_route' | 'raw';
+  bridgedSegmentsCount: number;
+  bridgedDistanceKm: number;
+  gpsCoveragePct: number;
+  maxGapSec: number;
+  bridgedGaps: BridgedGapInfo[];
 }
 
 interface OsrmMatching {
@@ -374,7 +390,8 @@ function pickTrailAnchors(
 function mapTelemetryOntoRoadCoords(
   roadCoords: [number, number][],
   rawPoints: GpsTrailPoint[],
-  maxPoints = 360
+  maxPoints = 360,
+  interpolated = false
 ): GpsTrailPoint[] {
   const simplifiedGeo = downsampleWaypoints(
     roadCoords.map(([lng, lat]) => ({ lat, lng })),
@@ -424,6 +441,7 @@ function mapTelemetryOntoRoadCoords(
       heading,
       accuracy,
       updatedAt,
+      ...(interpolated ? { interpolated: true } : {}),
     };
   });
 }
@@ -491,19 +509,83 @@ async function queryOsrmTrailRoute(
   }
 }
 
+const GPS_GAP_DIST_METERS = 110;
+const GPS_GAP_TIME_SEC = 25;
+const GPS_GAP_MIN_DIST_FOR_TIME_M = 45;
+const MAX_BRIDGE_GAP_METERS = 5500;
+
+/** Kiểm tra xem bước chuyển giữa 2 điểm GPS liên tiếp có phải khoảng hở mất sóng GPS cần nối bù hay không */
+export function isGpsDropoutGap(a: GpsTrailPoint, b: GpsTrailPoint): boolean {
+  const distM = haversineDistanceKm(a, b) * 1000;
+  const dtSec = Math.max(0, ((b.updatedAt ?? 0) - (a.updatedAt ?? 0)) / 1000);
+  if (distM > GPS_GAP_DIST_METERS) return true;
+  if (dtSec >= GPS_GAP_TIME_SEC && distM >= GPS_GAP_MIN_DIST_FOR_TIME_M) return true;
+  return false;
+}
+
+/**
+ * Làm sạch chuỗi GPS thô trước khi tính toán & bám đường:
+ * - Sắp xếp tăng dần theo thời gian, loại bỏ điểm trùng lặp tọa độ.
+ * - Loại bỏ các điểm nhảy nhiễu tức thời (single-point teleport spike > 150 km/h rồi bật ngược lại vị trí cũ).
+ */
+export function sanitizeRawTrailPoints(rawPoints: GpsTrailPoint[]): GpsTrailPoint[] {
+  if (!rawPoints || rawPoints.length === 0) return [];
+  const valid = rawPoints
+    .filter(
+      (p) =>
+        p &&
+        Number.isFinite(p.lat) &&
+        Number.isFinite(p.lng) &&
+        Math.abs(p.lat) <= 90 &&
+        Math.abs(p.lng) <= 180
+    )
+    .slice()
+    .sort((a, b) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0));
+
+  if (valid.length <= 2) return valid;
+
+  const cleaned: GpsTrailPoint[] = [valid[0]];
+  for (let i = 1; i < valid.length; i++) {
+    const prev = cleaned[cleaned.length - 1];
+    const curr = valid[i];
+    const next = i + 1 < valid.length ? valid[i + 1] : null;
+
+    const distPrevM = haversineDistanceKm(prev, curr) * 1000;
+    const dtPrevSec = Math.max(0.5, ((curr.updatedAt ?? 0) - (prev.updatedAt ?? 0)) / 1000);
+    const impliedKmh = (distPrevM / 1000) / (dtPrevSec / 3600);
+
+    // Loại điểm nhiễu nhảy vọt tức thời rồi quay lại gần vị trí cũ (A -> B_nhiễu -> A')
+    if (impliedKmh > 145 && distPrevM > 120 && next) {
+      const distPrevNextM = haversineDistanceKm(prev, next) * 1000;
+      if (distPrevNextM < distPrevM * 0.55) {
+        continue;
+      }
+    }
+
+    cleaned.push(curr);
+  }
+  return cleaned;
+}
+
 /**
  * Khớp NGAY TỨC THÌ một đoạn vừa di chuyển (từ điểm cũ -> điểm GPS mới nhất) vào đúng đường phố thật OSRM.
- * Dùng cho chế độ "đi tới đâu ghi & vẽ đường bám sát đường phố thật tới đó" (incremental live road tracing).
+ * Hỗ trợ gắn cờ `isGapBridge` để tự động nối đoạn mất sóng GPS bằng nét đứt tím minh bạch trên bản đồ.
  */
 export async function snapSegmentToRoad(
   from: GpsTrailPoint,
-  to: GpsTrailPoint
+  to: GpsTrailPoint,
+  options?: { isGapBridge?: boolean }
 ): Promise<GpsTrailPoint[] | null> {
   const straightMeters = haversineDistanceKm(from, to) * 1000;
-  if (!Number.isFinite(straightMeters) || straightMeters < 3) {
+  if (
+    !Number.isFinite(straightMeters) ||
+    straightMeters < 3 ||
+    straightMeters > MAX_BRIDGE_GAP_METERS
+  ) {
     return null;
   }
 
+  const isGapBridge = Boolean(options?.isGapBridge || isGpsDropoutGap(from, to));
   const key = `${from.lat.toFixed(5)},${from.lng.toFixed(5)}->${to.lat.toFixed(
     5
   )},${to.lng.toFixed(5)}`;
@@ -512,10 +594,16 @@ export async function snapSegmentToRoad(
   if (!roadCoords) {
     roadCoords = await queryOsrmTrailRoute([from, to]);
     if (roadCoords && roadCoords.length >= 2) {
-      // Bảo vệ chống OSRM đi vòng cả dãy nhà chỉ vì nhiễu nhỏ < 18m tại chỗ
       const roadGeo = roadCoords.map(([lng, lat]) => ({ lat, lng }));
       const roadMeters = getPolylineLengthKm(roadGeo) * 1000;
+      // Bảo vệ chống OSRM đi vòng cả dãy nhà vì nhiễu < 18m hoặc vòng vèo quá xa khi nối đoạn mất GPS
       if (straightMeters < 18 && roadMeters > straightMeters * 4.5 && roadMeters > 90) {
+        return null;
+      }
+      if (
+        isGapBridge &&
+        roadMeters > Math.max(straightMeters * 2.8, straightMeters + 450)
+      ) {
         return null;
       }
       if (segmentRoadCache.size > 800) {
@@ -526,7 +614,12 @@ export async function snapSegmentToRoad(
   }
 
   if (!roadCoords || roadCoords.length < 2) return null;
-  return mapTelemetryOntoRoadCoords(roadCoords, [from, to], 60);
+  return mapTelemetryOntoRoadCoords(
+    roadCoords,
+    [from, to],
+    isGapBridge ? 90 : 60,
+    isGapBridge
+  );
 }
 
 /** Route từng chặng chồng lấn 18 điểm qua OSRM để chuyến 30-60 phút có nhiều khúc cua vẫn bám 100% đường phố thật */
@@ -560,26 +653,76 @@ async function queryOsrmChunkedRoute(
   return stitched.length >= 2 ? stitched : null;
 }
 
+/** Khớp 1 đoạn GPS liên tục (không có khoảng hở mất sóng) vào đường phố thật OSRM */
+async function snapContinuousSubSegment(
+  subPoints: GpsTrailPoint[],
+  maxOutPoints: number
+): Promise<{ points: GpsTrailPoint[]; source: 'osrm_match' | 'osrm_route' | 'raw' }> {
+  if (subPoints.length < 2) {
+    return { points: subPoints, source: 'raw' };
+  }
+
+  const anchors = pickTrailAnchors(subPoints, 45);
+  if (anchors.length < 2) {
+    return { points: subPoints, source: 'raw' };
+  }
+
+  let maxGapMeters = 0;
+  for (let i = 1; i < anchors.length; i++) {
+    const g = haversineDistanceKm(anchors[i - 1], anchors[i]) * 1000;
+    if (g > maxGapMeters) maxGapMeters = g;
+  }
+
+  if (anchors.length >= 3 && maxGapMeters <= 280) {
+    const matchedCoords = await queryOsrmMatch(anchors);
+    if (matchedCoords && matchedCoords.length >= 2) {
+      return {
+        points: mapTelemetryOntoRoadCoords(matchedCoords, subPoints, maxOutPoints, false),
+        source: 'osrm_match',
+      };
+    }
+  }
+
+  const routeAnchors = pickTrailAnchors(subPoints, 64);
+  const routedCoords = await queryOsrmChunkedRoute(routeAnchors);
+  if (routedCoords && routedCoords.length >= 2) {
+    return {
+      points: mapTelemetryOntoRoadCoords(routedCoords, subPoints, maxOutPoints, false),
+      source: 'osrm_route',
+    };
+  }
+
+  return { points: subPoints, source: 'raw' };
+}
+
 /**
- * Khớp vệt GPS thực tế (kể cả khi tài xế rẽ sang tuyến đường khác so với lộ trình Admin thiết kế
- * hoặc bị thưa điểm GPS) vào ĐÚNG ĐƯỜNG PHỐ THẬT trên OpenStreetMap bằng OSRM Map Matching + Chunked Routing.
- * Tránh tuyệt đối hiện tượng vẽ đường thẳng "xuyên lục địa" cắt ngang nhà dân/sông ngòi.
+ * Khớp vệt GPS thực tế vào ĐÚNG ĐƯỜNG PHỐ THẬT trên OpenStreetMap + TỰ ĐỘNG NỐI ĐOẠN MẤT GPS (OSRM Gap-Bridging):
+ * - Tách vệt GPS gốc thành các đoạn có sóng liên tục (nét liền cam) và các khoảng hở mất GPS (>110m hoặc >25s & >=45m).
+ * - Tự động gọi OSRM Routing nối liền điểm cuối trước khi mất sóng -> điểm đầu sau khi hồi GPS theo đúng mặt đường thật,
+ *   gắn cờ `interpolated: true` để bản đồ vẽ nét đứt tím minh bạch (tránh nối thẳng xuyên nhà).
+ * - Trả về thống kê chất lượng GPS (`gpsCoveragePct`, `bridgedSegmentsCount`, `bridgedDistanceKm`, `maxGapSec`).
  */
 export async function snapTrailToRoads(
   rawPoints: GpsTrailPoint[]
 ): Promise<SnappedTrailResult> {
-  if (!rawPoints || rawPoints.length < 2) {
+  const cleaned = sanitizeRawTrailPoints(rawPoints);
+  if (cleaned.length < 2) {
     return {
-      points: rawPoints ?? [],
-      distanceKm: getPolylineLengthKm(rawPoints ?? []),
+      points: cleaned,
+      distanceKm: Number(getPolylineLengthKm(cleaned).toFixed(2)),
       source: 'raw',
+      bridgedSegmentsCount: 0,
+      bridgedDistanceKm: 0,
+      gpsCoveragePct: 100,
+      maxGapSec: 0,
+      bridgedGaps: [],
     };
   }
 
-  const first = rawPoints[0];
-  const mid = rawPoints[Math.floor(rawPoints.length / 2)];
-  const last = rawPoints[rawPoints.length - 1];
-  const cacheKey = `${rawPoints.length}:${first.lat.toFixed(4)},${first.lng.toFixed(
+  const first = cleaned[0];
+  const mid = cleaned[Math.floor(cleaned.length / 2)];
+  const last = cleaned[cleaned.length - 1];
+  const cacheKey = `v2:${cleaned.length}:${first.lat.toFixed(4)},${first.lng.toFixed(
     4
   )}:${mid.lat.toFixed(4)},${mid.lng.toFixed(4)}:${last.lat.toFixed(
     4
@@ -588,54 +731,118 @@ export async function snapTrailToRoads(
   const cached = snappedTrailCache.get(cacheKey);
   if (cached) return cached;
 
-  const anchors = pickTrailAnchors(rawPoints, 45);
-  if (anchors.length < 2) {
-    return {
-      points: rawPoints,
-      distanceKm: getPolylineLengthKm(rawPoints),
-      source: 'raw',
-    };
-  }
+  // 1. Tách chuỗi thành các đoạn GPS thật liên tục + đo khoảng mất sóng lớn nhất
+  const subSegments: GpsTrailPoint[][] = [];
+  let currentSub: GpsTrailPoint[] = [cleaned[0]];
+  let maxGapSec = 0;
 
-  // Kiểm tra khoảng hở lớn nhất giữa 2 điểm liên tiếp
-  let maxGapMeters = 0;
-  for (let i = 1; i < anchors.length; i++) {
-    const g = haversineDistanceKm(anchors[i - 1], anchors[i]) * 1000;
-    if (g > maxGapMeters) maxGapMeters = g;
-  }
+  for (let i = 1; i < cleaned.length; i++) {
+    const prev = cleaned[i - 1];
+    const curr = cleaned[i];
+    const dtSec = Math.max(0, Math.round(((curr.updatedAt ?? 0) - (prev.updatedAt ?? 0)) / 1000));
+    if (dtSec > maxGapSec) maxGapSec = dtSec;
 
-  // 1. Thử OSRM Map Matching (radius=30m) nếu vệt GPS tương đối đều
-  if (anchors.length >= 3 && maxGapMeters <= 280) {
-    const matchedCoords = await queryOsrmMatch(anchors);
-    if (matchedCoords && matchedCoords.length >= 2) {
-      const snapped = mapTelemetryOntoRoadCoords(matchedCoords, rawPoints, 360);
-      const res: SnappedTrailResult = {
-        points: snapped,
-        distanceKm: Number(getPolylineLengthKm(snapped).toFixed(2)),
-        source: 'osrm_match',
-      };
-      snappedTrailCache.set(cacheKey, res);
-      return res;
+    if (isGpsDropoutGap(prev, curr)) {
+      subSegments.push(currentSub);
+      currentSub = [curr];
+    } else {
+      currentSub.push(curr);
     }
   }
+  if (currentSub.length > 0) {
+    subSegments.push(currentSub);
+  }
 
-  // 2. Chunked OSRM Route (tới 64 điểm mấu chốt chia từng chặng 18 điểm) — bám 100% đường phố thật kể cả khi rẽ nhiều khúc cua hoặc thưa điểm
-  const routeAnchors = pickTrailAnchors(rawPoints, 64);
-  const routedCoords = await queryOsrmChunkedRoute(routeAnchors);
-  if (routedCoords && routedCoords.length >= 2) {
-    const snapped = mapTelemetryOntoRoadCoords(routedCoords, rawPoints, 360);
+  // 2. Trường hợp lý tưởng: KHÔNG có khoảng đứt GPS nào -> khớp nguyên 1 vệt mượt
+  if (subSegments.length === 1) {
+    const single = await snapContinuousSubSegment(cleaned, 360);
     const res: SnappedTrailResult = {
-      points: snapped,
-      distanceKm: Number(getPolylineLengthKm(snapped).toFixed(2)),
-      source: 'osrm_route',
+      points: single.points,
+      distanceKm: Number(getPolylineLengthKm(single.points).toFixed(2)),
+      source: single.source,
+      bridgedSegmentsCount: 0,
+      bridgedDistanceKm: 0,
+      gpsCoveragePct: 100,
+      maxGapSec,
+      bridgedGaps: [],
     };
     snappedTrailCache.set(cacheKey, res);
     return res;
   }
 
-  return {
-    points: rawPoints,
-    distanceKm: Number(getPolylineLengthKm(rawPoints).toFixed(2)),
-    source: 'raw',
+  // 3. Có khoảng mất GPS -> khớp từng đoạn thật + tự động nối bù OSRM Gap-Bridging ở mỗi khoảng đứt
+  const perSegMaxPts = Math.max(40, Math.floor(320 / subSegments.length));
+  const combined: GpsTrailPoint[] = [];
+  const bridgedGaps: BridgedGapInfo[] = [];
+  let realDistKm = 0;
+  let bridgedDistKm = 0;
+  let overallSource: 'osrm_match' | 'osrm_route' | 'raw' = 'raw';
+
+  for (let sIdx = 0; sIdx < subSegments.length; sIdx++) {
+    const seg = subSegments[sIdx];
+    const snappedSub = await snapContinuousSubSegment(seg, perSegMaxPts);
+    if (snappedSub.source !== 'raw') {
+      overallSource = overallSource === 'osrm_match' ? 'osrm_match' : snappedSub.source;
+    }
+    const segPts = snappedSub.points.map((p) => ({ ...p, interpolated: false }));
+    realDistKm += getPolylineLengthKm(segPts);
+
+    if (sIdx > 0 && combined.length > 0 && segPts.length > 0) {
+      const pBefore = combined[combined.length - 1];
+      const pAfter = segPts[0];
+      const straightM = haversineDistanceKm(pBefore, pAfter) * 1000;
+      const dtSec = Math.max(
+        1,
+        Math.round(((pAfter.updatedAt ?? 0) - (pBefore.updatedAt ?? 0)) / 1000)
+      );
+
+      if (straightM >= 15 && straightM <= MAX_BRIDGE_GAP_METERS) {
+        const bridgePts = await snapSegmentToRoad(pBefore, pAfter, {
+          isGapBridge: true,
+        });
+        if (bridgePts && bridgePts.length >= 2) {
+          const bridgeKm = getPolylineLengthKm(bridgePts);
+          bridgedDistKm += bridgeKm;
+          const midPt = bridgePts[Math.floor(bridgePts.length / 2)];
+          bridgedGaps.push({
+            fromLat: pBefore.lat,
+            fromLng: pBefore.lng,
+            toLat: pAfter.lat,
+            toLng: pAfter.lng,
+            midLat: midPt.lat,
+            midLng: midPt.lng,
+            distanceMeters: Math.round(bridgeKm * 1000),
+            durationSec: dtSec,
+          });
+          overallSource = overallSource === 'raw' ? 'osrm_route' : overallSource;
+          // Nối cầu nội suy (giữ đỉnh chuyển tiếp để vẽ nét đứt tím khớp khít 2 đầu đoạn thật!)
+          combined.push(...bridgePts.slice(1, -1));
+        }
+      }
+    }
+
+    combined.push(...segPts);
+  }
+
+  const totalDistKm = Number((realDistKm + bridgedDistKm).toFixed(2));
+  const gpsCoveragePct =
+    totalDistKm > 0
+      ? Math.max(
+          5,
+          Math.min(100, Math.round((realDistKm / Math.max(0.01, realDistKm + bridgedDistKm)) * 100))
+        )
+      : 100;
+
+  const res: SnappedTrailResult = {
+    points: combined,
+    distanceKm: totalDistKm > 0 ? totalDistKm : Number(getPolylineLengthKm(combined).toFixed(2)),
+    source: overallSource,
+    bridgedSegmentsCount: bridgedGaps.length,
+    bridgedDistanceKm: Number(bridgedDistKm.toFixed(2)),
+    gpsCoveragePct,
+    maxGapSec,
+    bridgedGaps,
   };
+  snappedTrailCache.set(cacheKey, res);
+  return res;
 }
