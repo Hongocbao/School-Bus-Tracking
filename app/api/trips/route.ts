@@ -52,6 +52,16 @@ export async function GET() {
               (t) =>
                 Boolean(t?.id) && Array.isArray(t.path) && t.path.length >= 2
             )
+            .map((t) => ({
+              ...t,
+              stopArrivals: Array.isArray(t.stopArrivals) ? t.stopArrivals : [],
+              attendanceSummary: t.attendanceSummary ?? {
+                total: 0,
+                boarded: 0,
+                droppedOff: 0,
+                absent: 0,
+              },
+            }))
             .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
         : [];
     return NextResponse.json({ ok: true, trips }, { headers: JSON_HEADERS });

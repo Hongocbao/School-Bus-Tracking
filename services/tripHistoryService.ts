@@ -473,6 +473,20 @@ function createSeedTripRecords(): CompletedTripRecord[] {
   ].filter((t): t is CompletedTripRecord => t !== null);
 }
 
+function normalizeTripRecord(t: CompletedTripRecord): CompletedTripRecord {
+  return {
+    ...t,
+    stopArrivals: Array.isArray(t.stopArrivals) ? t.stopArrivals : [],
+    attendanceSummary: t.attendanceSummary ?? {
+      total: 0,
+      boarded: 0,
+      droppedOff: 0,
+      absent: 0,
+    },
+    path: Array.isArray(t.path) ? t.path : [],
+  };
+}
+
 function mergeTripsList(
   primary: CompletedTripRecord[],
   secondary: CompletedTripRecord[],
@@ -480,10 +494,14 @@ function mergeTripsList(
 ): CompletedTripRecord[] {
   const map = new Map<string, CompletedTripRecord>();
   for (const item of secondary) {
-    if (item?.id && !deletedIds?.has(item.id)) map.set(item.id, item);
+    if (item?.id && !deletedIds?.has(item.id)) {
+      map.set(item.id, normalizeTripRecord(item));
+    }
   }
   for (const item of primary) {
-    if (item?.id && !deletedIds?.has(item.id)) map.set(item.id, item);
+    if (item?.id && !deletedIds?.has(item.id)) {
+      map.set(item.id, normalizeTripRecord(item));
+    }
   }
   return Array.from(map.values())
     .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))

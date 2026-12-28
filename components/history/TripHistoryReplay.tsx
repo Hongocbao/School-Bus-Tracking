@@ -818,8 +818,8 @@ export function TripHistoryReplay({
                     Học sinh tuyến
                   </p>
                   <p className="mt-1 font-mono text-xl font-extrabold text-slate-900">
-                    {selectedTrip.attendanceSummary.droppedOff}/
-                    {selectedTrip.attendanceSummary.total}
+                    {selectedTrip.attendanceSummary?.droppedOff ?? 0}/
+                    {selectedTrip.attendanceSummary?.total ?? 0}
                     <span className="ml-1 text-xs font-semibold text-slate-400">
                       đã trả
                     </span>
@@ -1229,7 +1229,7 @@ export function TripHistoryReplay({
               </div>
 
               {/* Bảng đối chiếu các trạm xe đã đi qua */}
-              {selectedTrip.stopArrivals.length > 0 && (
+              {(selectedTrip.stopArrivals?.length ?? 0) > 0 && (
                 <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
                   <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
                     <MapPin className="h-4 w-4 text-amber-600" />
@@ -1254,7 +1254,7 @@ export function TripHistoryReplay({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {selectedTrip.stopArrivals.map((st) => (
+                        {(selectedTrip.stopArrivals ?? []).map((st) => (
                           <tr key={st.stopId} className="hover:bg-slate-50/70">
                             <td className="py-2.5 pr-3 font-bold text-slate-900">
                               <span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900 text-[10px] font-extrabold text-amber-400">
