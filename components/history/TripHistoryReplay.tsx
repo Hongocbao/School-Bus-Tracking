@@ -877,6 +877,10 @@ export function TripHistoryReplay({
                           type="button"
                           onClick={() => {
                             if (!selectedTrip.routeId) return;
+                            const ok = window.confirm(
+                              'Cập nhật toàn bộ lộ trình mẫu của tuyến bằng vệt đường của chuyến này?\nLưu ý: Chỉ nên dùng chuyến đã bám đường thật hoàn chỉnh để tránh làm rối đường vẽ tuyến.'
+                            );
+                            if (!ok) return;
                             void updateRouteWaypoints(
                               selectedTrip.routeId,
                               activePath.map((p) => ({

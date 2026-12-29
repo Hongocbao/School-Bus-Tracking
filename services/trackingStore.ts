@@ -25,6 +25,8 @@ import {
   StudentFormInput,
   TrackingSnapshot,
 } from '@/types';
+import { haversineDistanceKm } from './geoService';
+import { fetchRoadRouteOptions } from './roadRoutingService';
 import {
   mapAttendanceLogFromDb,
   mapAttendanceLogToDb,
@@ -643,37 +645,78 @@ class TrackingStore {
     return newRoute;
   }
 
+  /** Lọc bỏ các điểm trùng lặp và điểm nhảy zig-zag bật qua lại bất thường trước khi lưu lộ trình tuyến */
+  private sanitizePolylinePoints(points: GeoPoint[]): GeoPoint[] {
+    const deduped: GeoPoint[] = [];
+    for (const p of points) {
+      if (!Number.isFinite(p?.lat) || !Number.isFinite(p?.lng)) continue;
+      const clean = {
+        lat: Number(p.lat.toFixed(6)),
+        lng: Number(p.lng.toFixed(6)),
+      };
+      const prev = deduped[deduped.length - 1];
+      if (!prev || haversineDistanceKm(prev, clean) > 0.002) {
+        deduped.push(clean);
+      }
+    }
+    if (deduped.length < 3) return deduped;
+
+    // Loại bỏ tối đa 3 lượt các điểm nhảy khứ hồi > 220m (prev -> curr -> next quay lại gần prev)
+    let current = deduped;
+    for (let pass = 0; pass < 3; pass++) {
+      let removed = false;
+      const nextList: GeoPoint[] = [current[0]];
+      for (let i = 1; i < current.length - 1; i++) {
+        const prev = nextList[nextList.length - 1];
+        const curr = current[i];
+        const next = current[i + 1];
+        const dPrevCurr = haversineDistanceKm(prev, curr);
+        const dCurrNext = haversineDistanceKm(curr, next);
+        const dPrevNext = haversineDistanceKm(prev, next);
+        if (
+          dPrevCurr > 0.22 &&
+          dCurrNext > 0.22 &&
+          dPrevNext < Math.min(dPrevCurr, dCurrNext) * 0.55
+        ) {
+          removed = true;
+          continue;
+        }
+        nextList.push(curr);
+      }
+      nextList.push(current[current.length - 1]);
+      current = nextList;
+      if (!removed) break;
+    }
+    return current;
+  }
+
   /** Cập nhật lộ trình polyline chuẩn của tuyến từ đường bám phố OSRM hoặc vệt GPS thực tế */
   public async updateRouteWaypoints(
     routeId: string,
     waypoints: GeoPoint[],
     alternativePaths?: RouteAlternativePath[]
   ): Promise<BusRoute | null> {
-    if (waypoints.length < 2) return null;
+    const cleanedInput = this.sanitizePolylinePoints(waypoints);
+    if (cleanedInput.length < 2) return null;
     const existing = this.snapshot.routes.find((r) => r.id === routeId);
     if (!existing) return null;
 
     // Giảm mật độ tối đa ~200 điểm để giữ mượt từng khúc cua đường phố mà đồng bộ Firebase nhanh
     const maxPts = 200;
-    const stride = waypoints.length > maxPts ? Math.ceil(waypoints.length / maxPts) : 1;
+    const stride =
+      cleanedInput.length > maxPts ? Math.ceil(cleanedInput.length / maxPts) : 1;
     const compact: GeoPoint[] = [];
-    for (let i = 0; i < waypoints.length; i += stride) {
-      compact.push({
-        lat: Number(waypoints[i].lat.toFixed(6)),
-        lng: Number(waypoints[i].lng.toFixed(6)),
-      });
+    for (let i = 0; i < cleanedInput.length; i += stride) {
+      compact.push(cleanedInput[i]);
     }
-    const last = waypoints[waypoints.length - 1];
+    const last = cleanedInput[cleanedInput.length - 1];
     const lastCompact = compact[compact.length - 1];
     if (
       !lastCompact ||
-      lastCompact.lat !== Number(last.lat.toFixed(6)) ||
-      lastCompact.lng !== Number(last.lng.toFixed(6))
+      lastCompact.lat !== last.lat ||
+      lastCompact.lng !== last.lng
     ) {
-      compact.push({
-        lat: Number(last.lat.toFixed(6)),
-        lng: Number(last.lng.toFixed(6)),
-      });
+      compact.push(last);
     }
 
     const updated: BusRoute = {
@@ -755,7 +798,31 @@ class TrackingStore {
     }
   }
 
+  private normalizeRouteStopOrder(routeId: string) {
+    const routeStops = this.snapshot.stops.filter((s) => s.routeId === routeId);
+    if (routeStops.length === 0) return;
+
+    const pickups = routeStops
+      .filter((s) => !s.isSchool)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+    const schools = routeStops
+      .filter((s) => s.isSchool)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+    const ordered = [...pickups, ...schools];
+    const orderMap = new Map<string, number>();
+    ordered.forEach((s, idx) => orderMap.set(s.id, idx + 1));
+
+    this.snapshot = {
+      ...this.snapshot,
+      stops: this.snapshot.stops.map((s) => {
+        const nextIdx = orderMap.get(s.id);
+        return nextIdx !== undefined ? { ...s, orderIndex: nextIdx } : s;
+      }),
+    };
+  }
+
   private rebuildRouteWaypoints(routeId: string) {
+    this.normalizeRouteStopOrder(routeId);
     const routeStops = this.snapshot.stops
       .filter((s) => s.routeId === routeId)
       .sort((a, b) => a.orderIndex - b.orderIndex);
@@ -772,6 +839,27 @@ class TrackingStore {
         };
       }),
     };
+
+    // Tự động dò đường bám phố OSRM chạy ngầm để đường kẻ tuyến không bị thẳng cắt ngang nhà/sông
+    if (typeof window !== 'undefined') {
+      const stopCoords = routeStops.map((s) => ({ lat: s.lat, lng: s.lng }));
+      void fetchRoadRouteOptions(stopCoords)
+        .then((opts) => {
+          const primary = opts[0];
+          if (primary && primary.source === 'osrm' && primary.waypoints.length >= 2) {
+            const alts: RouteAlternativePath[] = opts.slice(1).map((o) => ({
+              id: o.id,
+              label: o.label,
+              summary: o.summary,
+              distanceKm: o.distanceKm,
+              durationMin: o.durationMin,
+              waypoints: o.waypoints,
+            }));
+            void this.updateRouteWaypoints(routeId, primary.waypoints, alts);
+          }
+        })
+        .catch(() => undefined);
+    }
   }
 
   // ==========================================================================
