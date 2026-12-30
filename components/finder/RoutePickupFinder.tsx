@@ -32,6 +32,7 @@ import {
   RouteMatchResult,
   searchPickupLocation,
   toLiveBusCode,
+  trackingStore,
 } from '@/services';
 import { GeoPoint, RouteShift } from '@/types';
 import { cn } from '@/lib/utils';
@@ -56,7 +57,21 @@ export function RoutePickupFinder({
 }: RoutePickupFinderProps) {
   const router = useRouter();
   const { session } = useAuth();
-  const { snapshot, pushToast } = useTracking();
+  const { snapshot, updateStudent, pushToast } = useTracking();
+  const [savingMatchId, setSavingMatchId] = useState<string | null>(null);
+
+  const parentChild = useMemo(() => {
+    if (!session || session.role !== 'parent') return null;
+    const phoneDigits = session.parentPhone?.replace(/\D/g, '') ?? '';
+    return (
+      snapshot.students.find(
+        (s) =>
+          Boolean(session.studentIds?.includes(s.id)) ||
+          (Boolean(phoneDigits) &&
+            s.parentPhone.replace(/\D/g, '') === phoneDigits)
+      ) ?? null
+    );
+  }, [session, snapshot.students]);
 
   const [query, setQuery] = useState(initialQuery);
   const [searching, setSearching] = useState(false);
@@ -234,7 +249,7 @@ export function RoutePickupFinder({
     );
   };
 
-  const handleChooseRouteStop = (match: RouteMatchResult) => {
+  const handleChooseRouteStop = async (match: RouteMatchResult) => {
     if (onSelectRouteStop) {
       onSelectRouteStop({
         routeId: match.route.id,
@@ -242,6 +257,57 @@ export function RoutePickupFinder({
         addressLabel: pickedLabel,
       });
       return;
+    }
+
+    if (session?.role === 'parent' && parentChild) {
+      const isAlreadySame =
+        parentChild.routeId === match.route.id &&
+        parentChild.stopId === match.nearestStop.id;
+      if (isAlreadySame) {
+        router.push('/parent');
+        return;
+      }
+
+      const canApplyDirectly =
+        match.route.id === parentChild.routeId ||
+        (Boolean(match.bus) && match.availableSeats > 0);
+
+      if (canApplyDirectly) {
+        setSavingMatchId(match.route.id);
+        try {
+          await updateStudent(parentChild.id, {
+            studentCode: parentChild.studentCode,
+            fullName: parentChild.fullName,
+            grade: parentChild.grade,
+            parentName: parentChild.parentName,
+            parentPhone: parentChild.parentPhone,
+            routeId: match.route.id,
+            stopId: match.nearestStop.id,
+            attendanceStatus: parentChild.attendanceStatus,
+            notes: parentChild.notes,
+          });
+          await trackingStore.flushSnapshotToServer();
+          if (typeof window !== 'undefined' && match.bus) {
+            try {
+              window.localStorage.setItem(
+                `school_bus_selected_stop_v1_${toLiveBusCode(match.bus.id)}`,
+                match.nearestStop.id
+              );
+            } catch {
+              // ignore
+            }
+          }
+          pushToast({
+            type: 'success',
+            title: `Đã lưu tuyến ${match.route.code} & trạm đón cho bé ${parentChild.fullName}`,
+            description: `Trạm ${match.nearestStop.orderIndex}: ${match.nearestStop.name} (${match.scheduledTime}) đã cập nhật lên màn hình theo dõi.`,
+          });
+          router.push('/parent');
+          return;
+        } finally {
+          setSavingMatchId(null);
+        }
+      }
     }
 
     if (session) {
@@ -678,25 +744,51 @@ export function RoutePickupFinder({
 
                   {/* Nút hành động */}
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleChooseRouteStop(m)}
-                      className={cn(
-                        'flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition',
-                        m.canBoard
-                          ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          : 'bg-slate-900 text-white hover:bg-slate-800'
-                      )}
-                    >
-                      <BusIcon className="h-3.5 w-3.5" />
-                      <span>
-                        {embedded
-                          ? 'Chọn tuyến & trạm này'
-                          : session
-                            ? 'Đề xuất đổi sang tuyến & trạm này'
-                            : 'Đăng ký lên tuyến & trạm này'}
-                      </span>
-                    </button>
+                    {(() => {
+                      const isCurrentForChild = Boolean(
+                        parentChild &&
+                          parentChild.routeId === m.route.id &&
+                          parentChild.stopId === m.nearestStop.id
+                      );
+                      const canApplyParent = Boolean(
+                        session?.role === 'parent' &&
+                          parentChild &&
+                          (m.route.id === parentChild.routeId ||
+                            (Boolean(m.bus) && m.availableSeats > 0))
+                      );
+                      const busy = savingMatchId === m.route.id;
+
+                      return (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleChooseRouteStop(m)}
+                          className={cn(
+                            'flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition disabled:opacity-60',
+                            isCurrentForChild
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100'
+                              : m.canBoard || canApplyParent
+                                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                : 'bg-slate-900 text-white hover:bg-slate-800'
+                          )}
+                        >
+                          <BusIcon className="h-3.5 w-3.5" />
+                          <span>
+                            {embedded
+                              ? 'Chọn tuyến & trạm này'
+                              : busy
+                                ? 'Đang lưu tuyến & trạm...'
+                                : isCurrentForChild
+                                  ? 'Đang là tuyến & trạm của bé — Mở theo dõi'
+                                  : canApplyParent
+                                    ? 'Lưu & chọn tuyến / trạm này cho bé'
+                                    : session
+                                      ? 'Đề xuất đổi sang tuyến & trạm này'
+                                      : 'Đăng ký lên tuyến & trạm này'}
+                          </span>
+                        </button>
+                      );
+                    })()}
 
                     {!embedded && m.bus && (
                       <Link

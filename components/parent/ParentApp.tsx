@@ -30,6 +30,7 @@ import {
   evaluateRouteDeviation,
   liveGpsService,
   toLiveBusCode,
+  trackingStore,
   tripHistoryService,
 } from '@/services';
 import { SCHOOL_INFO } from '@/data/mock';
@@ -59,6 +60,8 @@ export function ParentApp() {
     simRunning,
     simTargetBusId,
     toggleSimulation,
+    updateStudent,
+    pushToast,
   } = useTracking();
 
   // BẢO MẬT DỮ LIỆU PHỤ HUYNH: Chỉ hiển thị đúng con của tài khoản phụ huynh đang đăng nhập
@@ -75,6 +78,9 @@ export function ParentApp() {
   }, [snapshot.students, session]);
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  const [editingPickupStop, setEditingPickupStop] = useState(false);
+  const [draftStopId, setDraftStopId] = useState<string>('');
+  const [savingPickupStop, setSavingPickupStop] = useState(false);
   const [livePayload, setLivePayload] = useState<LiveGpsPayload | null>(null);
   const [rawLiveTrail, setRawLiveTrail] = useState<GpsTrailPoint[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -592,16 +598,132 @@ export function ParentApp() {
             </p>
           </div>
 
-          <div className="mt-4 flex items-start gap-2.5 rounded-xl bg-slate-50 p-3 text-xs">
-            <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <div>
-              <p className="font-bold text-slate-800">
-                Trạm đón của bé: {pickupStop?.name ?? '--'}
-              </p>
-              <p className="text-slate-500">
-                {pickupStop?.address} • Giờ lịch: {pickupStop?.scheduledTime}
-              </p>
+          <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50 p-3 text-xs">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  {route && (
+                    <p className="mb-0.5 text-[11px] font-bold text-violet-700">
+                      {route.code} • {route.name}
+                    </p>
+                  )}
+                  <p className="font-bold text-slate-800">
+                    Trạm đón của bé: {pickupStop?.name ?? '--'}
+                  </p>
+                  <p className="text-slate-500">
+                    {pickupStop?.address} • Giờ lịch: {pickupStop?.scheduledTime}
+                  </p>
+                </div>
+              </div>
+              {routeStops.filter((s) => !s.isSchool).length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!editingPickupStop) {
+                      setDraftStopId(pickupStop?.id ?? '');
+                      setEditingPickupStop(true);
+                    } else {
+                      setEditingPickupStop(false);
+                    }
+                  }}
+                  className="shrink-0 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 transition hover:bg-amber-100"
+                >
+                  {editingPickupStop ? 'Đóng' : 'Đổi trạm đón'}
+                </button>
+              )}
             </div>
+
+            {editingPickupStop && (
+              <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+                <label
+                  htmlFor="parent-pickup-stop-select"
+                  className="block text-[11px] font-bold text-slate-700"
+                >
+                  Chọn trạm đón mới trên tuyến {route?.code ?? ''} cho bé {student.fullName}:
+                </label>
+                <select
+                  id="parent-pickup-stop-select"
+                  value={draftStopId}
+                  onChange={(e) => setDraftStopId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
+                >
+                  {routeStops
+                    .filter((s) => !s.isSchool)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        Trạm {s.orderIndex}: {s.name} (Giờ lịch {s.scheduledTime})
+                      </option>
+                    ))}
+                </select>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        savingPickupStop ||
+                        !draftStopId ||
+                        draftStopId === student.stopId
+                      }
+                      onClick={async () => {
+                        if (!draftStopId || draftStopId === student.stopId) return;
+                        const chosen = routeStops.find((s) => s.id === draftStopId);
+                        if (!chosen) return;
+                        setSavingPickupStop(true);
+                        try {
+                          await updateStudent(student.id, {
+                            studentCode: student.studentCode,
+                            fullName: student.fullName,
+                            grade: student.grade,
+                            parentName: student.parentName,
+                            parentPhone: student.parentPhone,
+                            routeId: student.routeId,
+                            stopId: chosen.id,
+                            attendanceStatus: student.attendanceStatus,
+                            notes: student.notes,
+                          });
+                          await trackingStore.flushSnapshotToServer();
+                          if (typeof window !== 'undefined' && busCode) {
+                            try {
+                              window.localStorage.setItem(
+                                `school_bus_selected_stop_v1_${busCode}`,
+                                chosen.id
+                              );
+                            } catch {
+                              // ignore
+                            }
+                          }
+                          setEditingPickupStop(false);
+                          pushToast({
+                            type: 'success',
+                            title: 'Đã lưu trạm đón mới',
+                            description: `Bé ${student.fullName} sẽ đón tại Trạm ${chosen.orderIndex}: ${chosen.name} (${chosen.scheduledTime}).`,
+                          });
+                        } finally {
+                          setSavingPickupStop(false);
+                        }
+                      }}
+                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-extrabold text-amber-400 transition hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {savingPickupStop ? 'Đang lưu...' : 'Lưu trạm đón'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPickupStop(false)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
+                    >
+                      Hủy
+                    </button>
+                  </div>
+                  <Link
+                    href="/find-route"
+                    className="text-[11px] font-bold text-violet-700 hover:underline"
+                  >
+                    Đổi tuyến xe khác →
+                  </Link>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

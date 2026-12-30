@@ -48,6 +48,7 @@ import {
   liveGpsService,
   toLiveBusCode,
   toStoreBusId,
+  trackingStore,
 } from '@/services';
 import {
   Bus,
@@ -61,6 +62,7 @@ import { cn, formatTime } from '@/lib/utils';
 type TargetMode = 'stop' | 'map_pick' | 'viewer_gps';
 
 const CUSTOM_STOPS_STORAGE_PREFIX = 'school_bus_custom_stops_v1_';
+const SELECTED_STOP_STORAGE_PREFIX = 'school_bus_selected_stop_v1_';
 
 const STALE_WARNING_SEC = 15;
 const SIGNAL_LOST_SEC = 30;
@@ -77,6 +79,7 @@ export function LiveTrackViewer() {
     toggleSimulation,
     setBusSimMode,
     saveTripSnapshot,
+    updateStudent,
     pushToast,
   } = useTracking();
 
@@ -125,6 +128,7 @@ export function LiveTrackViewer() {
   // Thiết lập trạm đích & chuỗi trạm tự ghim trên bản đồ + tốc độ ước lượng
   const [targetMode, setTargetMode] = useState<TargetMode>('stop');
   const [selectedStopId, setSelectedStopId] = useState<string>('');
+  const [userManuallyPickedStop, setUserManuallyPickedStop] = useState(false);
   const [customTargetPoint, setCustomTargetPoint] = useState<GeoPoint | null>(
     null
   );
@@ -134,6 +138,7 @@ export function LiveTrackViewer() {
   const [pickingTargetOnMap, setPickingTargetOnMap] = useState(false);
   const [locatingViewer, setLocatingViewer] = useState(false);
   const [savingTrip, setSavingTrip] = useState(false);
+  const [savingChildStop, setSavingChildStop] = useState(false);
 
   // Tải danh sách trạm tự ghim của xe hiện tại từ localStorage
   useEffect(() => {
@@ -260,13 +265,114 @@ export function LiveTrackViewer() {
       .sort((a, b) => a.orderIndex - b.orderIndex);
   }, [snapshot.stops, route]);
 
-  // Chọn mặc định trạm đích là trường học hoặc trạm cuối tuyến
-  useEffect(() => {
-    if (routeStops.length > 0 && !routeStops.some((s) => s.id === selectedStopId)) {
-      const school = routeStops.find((s) => s.isSchool) ?? routeStops[routeStops.length - 1];
-      setSelectedStopId(school.id);
+  // Nếu người xem là Phụ huynh, tìm đúng hồ sơ con đi tuyến/xe hiện tại
+  const parentChild = useMemo(() => {
+    if (!session || session.role !== 'parent') return null;
+    const phoneDigits = session.parentPhone?.replace(/\D/g, '') ?? '';
+    const myKids = snapshot.students.filter(
+      (s) =>
+        Boolean(session.studentIds?.includes(s.id)) ||
+        (Boolean(phoneDigits) &&
+          s.parentPhone.replace(/\D/g, '') === phoneDigits)
+    );
+    return (
+      myKids.find((s) => route && s.routeId === route.id) ?? myKids[0] ?? null
+    );
+  }, [session, snapshot.students, route]);
+
+  const handleSelectRouteStop = (stopId: string) => {
+    setUserManuallyPickedStop(true);
+    setSelectedStopId(stopId);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(
+          `${SELECTED_STOP_STORAGE_PREFIX}${busCode}`,
+          stopId
+        );
+      } catch {
+        // ignore
+      }
     }
-  }, [routeStops, selectedStopId]);
+  };
+
+  // Khi đổi xe khác, đặt lại cờ chọn tay để tự bám đúng trạm mặc định của xe mới
+  useEffect(() => {
+    setUserManuallyPickedStop(false);
+  }, [busCode]);
+
+  // Chọn mặc định trạm: với Phụ huynh luôn đồng bộ đúng trạm đón đã lưu của bé; vai trò khác giữ trạm vừa xem
+  useEffect(() => {
+    if (routeStops.length === 0) return;
+
+    if (
+      !userManuallyPickedStop &&
+      parentChild?.stopId &&
+      routeStops.some((s) => s.id === parentChild.stopId)
+    ) {
+      if (selectedStopId !== parentChild.stopId) {
+        setSelectedStopId(parentChild.stopId);
+      }
+      return;
+    }
+
+    if (routeStops.some((s) => s.id === selectedStopId)) return;
+
+    let savedId = '';
+    if (typeof window !== 'undefined') {
+      try {
+        savedId =
+          window.localStorage.getItem(
+            `${SELECTED_STOP_STORAGE_PREFIX}${busCode}`
+          ) ?? '';
+      } catch {
+        // ignore
+      }
+    }
+
+    if (savedId && routeStops.some((s) => s.id === savedId)) {
+      setSelectedStopId(savedId);
+      return;
+    }
+
+    const school =
+      routeStops.find((s) => s.isSchool) ?? routeStops[routeStops.length - 1];
+    setSelectedStopId(school.id);
+  }, [
+    routeStops,
+    selectedStopId,
+    busCode,
+    parentChild?.stopId,
+    userManuallyPickedStop,
+  ]);
+
+  const handleSaveSelectedStopForChild = async () => {
+    if (!parentChild || !route) return;
+    const chosen = routeStops.find((s) => s.id === selectedStopId);
+    if (!chosen || chosen.isSchool) return;
+    setSavingChildStop(true);
+    try {
+      await updateStudent(parentChild.id, {
+        studentCode: parentChild.studentCode,
+        fullName: parentChild.fullName,
+        grade: parentChild.grade,
+        parentName: parentChild.parentName,
+        parentPhone: parentChild.parentPhone,
+        routeId: route.id,
+        stopId: chosen.id,
+        attendanceStatus: parentChild.attendanceStatus,
+        notes: parentChild.notes,
+      });
+      await trackingStore.flushSnapshotToServer();
+      handleSelectRouteStop(chosen.id);
+      pushToast({
+        type: 'success',
+        title: `Đã lưu trạm đón mới cho bé ${parentChild.fullName}`,
+        description: `Trạm ${chosen.orderIndex}: ${chosen.name} (${chosen.scheduledTime}) đã đồng bộ sang trang Phụ huynh, Tài xế và Quản trị.`,
+      });
+    } finally {
+      setSavingChildStop(false);
+    }
+  };
 
   // Hợp nhất dữ liệu live (ưu tiên livePayload từ Firebase RTDB/Broadcaster)
   const effectiveBus: Bus = useMemo(() => {
@@ -327,9 +433,9 @@ export function LiveTrackViewer() {
     return Math.max(0, Math.floor((nowMs - livePayload.updatedAt) / 1000));
   }, [livePayload, nowMs]);
 
-  const signalState: 'waiting' | 'online' | 'weak' | 'lost' = useMemo(() => {
+  const signalState: 'waiting' | 'online' | 'weak' | 'lost' | 'completed' = useMemo(() => {
     if (!livePayload) return 'waiting';
-    if (livePayload.status === 'completed') return 'online';
+    if (livePayload.status === 'completed') return 'completed';
     if (livePayload.status === 'offline') return 'lost';
     if (secondsSinceUpdate === null) return 'waiting';
     if (secondsSinceUpdate > SIGNAL_LOST_SEC) return 'lost';
@@ -883,7 +989,7 @@ export function LiveTrackViewer() {
         </div>
       )}
 
-      {arrivingSoonStop && signalState !== 'lost' && (
+      {arrivingSoonStop && signalState !== 'lost' && signalState !== 'completed' && (
         <div
           role="status"
           className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-emerald-950"
@@ -1047,11 +1153,13 @@ export function LiveTrackViewer() {
                   'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold',
                   signalState === 'online'
                     ? 'bg-emerald-500/20 text-emerald-300'
-                    : signalState === 'weak'
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : signalState === 'lost'
-                        ? 'bg-rose-500/25 text-rose-300'
-                        : 'bg-slate-700 text-slate-300'
+                    : signalState === 'completed'
+                      ? 'bg-sky-500/20 text-sky-300'
+                      : signalState === 'weak'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : signalState === 'lost'
+                          ? 'bg-rose-500/25 text-rose-300'
+                          : 'bg-slate-700 text-slate-300'
                 )}
               >
                 <span
@@ -1059,20 +1167,24 @@ export function LiveTrackViewer() {
                     'h-2 w-2 rounded-full',
                     signalState === 'online'
                       ? 'bg-emerald-400 animate-pulse'
-                      : signalState === 'weak'
-                        ? 'bg-amber-400'
-                        : signalState === 'lost'
-                          ? 'bg-rose-500'
-                          : 'bg-slate-400'
+                      : signalState === 'completed'
+                        ? 'bg-sky-400'
+                        : signalState === 'weak'
+                          ? 'bg-amber-400'
+                          : signalState === 'lost'
+                            ? 'bg-rose-500'
+                            : 'bg-slate-400'
                   )}
                 />
                 {signalState === 'online'
                   ? `Trực tuyến (${secondsSinceUpdate ?? 0}s)`
-                  : signalState === 'weak'
-                    ? `Chậm (${secondsSinceUpdate}s)`
-                    : signalState === 'lost'
-                      ? `Mất tín hiệu (${secondsSinceUpdate}s)`
-                      : 'Chờ tín hiệu từ /driver'}
+                  : signalState === 'completed'
+                    ? `Đã hoàn thành (${livePayload ? formatTime(new Date(livePayload.updatedAt).toISOString()) : '--'})`
+                    : signalState === 'weak'
+                      ? `Chậm (${secondsSinceUpdate}s)`
+                      : signalState === 'lost'
+                        ? `Mất tín hiệu (${secondsSinceUpdate}s)`
+                        : 'Chờ tín hiệu từ /driver'}
               </span>
             </div>
 
@@ -1290,24 +1402,105 @@ export function LiveTrackViewer() {
               </button>
             </div>
 
-            {targetMode === 'stop' && routeStops.length > 0 && (
-              <div className="mt-3 space-y-2.5">
-                <select
-                  value={selectedStopId}
-                  onChange={(e) => setSelectedStopId(e.target.value)}
-                  aria-label="Chọn trạm trên tuyến để xem chi tiết ETA"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
-                >
-                  {routeStops.map((stop) => (
-                    <option key={stop.id} value={stop.id}>
-                      {stop.isSchool
-                        ? `🏫 ${stop.name}`
-                        : `Trạm ${stop.orderIndex}: ${stop.name}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            {targetMode === 'stop' && routeStops.length > 0 && (() => {
+              const selectedRouteStop = routeStops.find((s) => s.id === selectedStopId) ?? null;
+              const childCurrentStop = parentChild
+                ? routeStops.find((s) => s.id === parentChild.stopId) ?? null
+                : null;
+              const isChildRegisteredStop = Boolean(
+                parentChild && selectedRouteStop && selectedRouteStop.id === parentChild.stopId
+              );
+              const canSaveAsChildPickup = Boolean(
+                parentChild &&
+                  selectedRouteStop &&
+                  !selectedRouteStop.isSchool &&
+                  selectedRouteStop.id !== parentChild.stopId
+              );
+
+              return (
+                <div className="mt-3 space-y-2.5">
+                  <select
+                    value={selectedStopId}
+                    onChange={(e) => handleSelectRouteStop(e.target.value)}
+                    aria-label="Chọn trạm trên tuyến để xem chi tiết ETA"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 outline-none focus:border-amber-500"
+                  >
+                    {routeStops.map((stop) => {
+                      const isMine = parentChild?.stopId === stop.id;
+                      return (
+                        <option key={stop.id} value={stop.id}>
+                          {stop.isSchool
+                            ? `🏫 ${stop.name}`
+                            : isMine
+                              ? `★ Trạm ${stop.orderIndex}: ${stop.name} (Trạm của bé)`
+                              : `Trạm ${stop.orderIndex}: ${stop.name}`}
+                        </option>
+                      );
+                    })}
+                  </select>
+
+                  {parentChild && isChildRegisteredStop && selectedRouteStop && (
+                    <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-800">
+                      <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                      <span>
+                        Đang hiển thị đúng trạm đón đã lưu của bé{' '}
+                        <strong>{parentChild.fullName}</strong> (giờ lịch{' '}
+                        {selectedRouteStop.scheduledTime}).
+                      </span>
+                    </div>
+                  )}
+
+                  {canSaveAsChildPickup && selectedRouteStop && parentChild && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3 text-[11.5px] text-amber-950">
+                      <p className="leading-relaxed">
+                        Bạn đang chọn xem{' '}
+                        <strong>
+                          Trạm {selectedRouteStop.orderIndex}: {selectedRouteStop.name}
+                        </strong>{' '}
+                        (giờ lịch {selectedRouteStop.scheduledTime}). Lưu lại để cập nhật trạm đón hiển thị trên màn hình Phụ huynh &amp; Tài xế?
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={savingChildStop}
+                          onClick={() => void handleSaveSelectedStopForChild()}
+                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-extrabold text-amber-400 transition hover:bg-slate-800 disabled:opacity-60"
+                        >
+                          <BookmarkCheck className="h-3.5 w-3.5" />
+                          <span>
+                            {savingChildStop
+                              ? 'Đang lưu...'
+                              : `Lưu làm trạm đón của bé ${parentChild.fullName}`}
+                          </span>
+                        </button>
+                        {childCurrentStop && (
+                          <button
+                            type="button"
+                            onClick={() => handleSelectRouteStop(childCurrentStop.id)}
+                            className="inline-flex items-center justify-center rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                          >
+                            Về trạm cũ
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {parentChild && selectedRouteStop?.isSchool && childCurrentStop && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                      <span>Đang xem ETA đến điểm đích trường học.</span>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectRouteStop(childCurrentStop.id)}
+                        className="shrink-0 font-bold text-amber-700 hover:underline"
+                      >
+                        Về trạm của bé
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {targetMode === 'map_pick' && (
               <div className="mt-3 space-y-2.5">
