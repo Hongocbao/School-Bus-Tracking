@@ -46,6 +46,35 @@ import {
 import { cn, formatTime } from '@/lib/utils';
 
 type PlaybackSpeed = 1 | 2 | 5 | 10;
+type DateRangePreset = 'all' | 'today' | 'yesterday' | 'last_7d' | 'last_30d' | 'custom';
+
+function toLocalDateInputValue(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseLocalDateBounds(
+  yyyyMmDd: string,
+  endOfDay: boolean
+): number | null {
+  if (!yyyyMmDd) return null;
+  const parts = yyyyMmDd.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+  const [y, m, d] = parts;
+  const dt = endOfDay
+    ? new Date(y, m - 1, d, 23, 59, 59, 999)
+    : new Date(y, m - 1, d, 0, 0, 0, 0);
+  return Number.isNaN(dt.getTime()) ? null : dt.getTime();
+}
+
+function parseClockMinutes(hhmm: string): number | null {
+  if (!hhmm) return null;
+  const parts = hhmm.split(':').map(Number);
+  if (parts.length < 2 || parts.some((n) => !Number.isFinite(n))) return null;
+  return parts[0] * 60 + parts[1];
+}
 
 interface TripHistoryReplayProps {
   /** Ẩn phần header lớn khi nhúng thành tab trong Admin/Parent/Driver */
@@ -157,6 +186,11 @@ export function TripHistoryReplay({
 
   const [busFilter, setBusFilter] = useState<string>('all');
   const [sourceFilter, setSourceFilter] = useState<'all' | TripRecordSource>('all');
+  const [datePreset, setDatePreset] = useState<DateRangePreset>('all');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
+  const [timeFrom, setTimeFrom] = useState<string>('');
+  const [timeTo, setTimeTo] = useState<string>('');
   const [selectedTripId, setSelectedTripId] = useState<string>('');
   const [deletingTrip, setDeletingTrip] = useState<CompletedTripRecord | null>(
     null
@@ -176,9 +210,75 @@ export function TripHistoryReplay({
     null
   );
 
-  // Lọc danh sách chuyến theo đúng phân quyền
-  const scopedTrips = useMemo(() => {
-    // Nếu Phụ huynh chưa có xe nào được gắn vào tuyến của con -> trả về rỗng (không lộ chuyến xe khác)
+  const applyDatePreset = (preset: DateRangePreset) => {
+    setDatePreset(preset);
+    if (preset === 'all') {
+      setDateFrom('');
+      setDateTo('');
+      return;
+    }
+    const today = new Date();
+    const todayStr = toLocalDateInputValue(today);
+    if (preset === 'today') {
+      setDateFrom(todayStr);
+      setDateTo(todayStr);
+      return;
+    }
+    if (preset === 'yesterday') {
+      const yest = new Date(today);
+      yest.setDate(today.getDate() - 1);
+      const yestStr = toLocalDateInputValue(yest);
+      setDateFrom(yestStr);
+      setDateTo(yestStr);
+      return;
+    }
+    if (preset === 'last_7d') {
+      const start = new Date(today);
+      start.setDate(today.getDate() - 6);
+      setDateFrom(toLocalDateInputValue(start));
+      setDateTo(todayStr);
+      return;
+    }
+    if (preset === 'last_30d') {
+      const start = new Date(today);
+      start.setDate(today.getDate() - 29);
+      setDateFrom(toLocalDateInputValue(start));
+      setDateTo(todayStr);
+    }
+  };
+
+  const resetAllFilters = () => {
+    setBusFilter('all');
+    setSourceFilter('all');
+    setDatePreset('all');
+    setDateFrom('');
+    setDateTo('');
+    setTimeFrom('');
+    setTimeTo('');
+  };
+
+  const hasActiveFilters =
+    (canSelectAnyBus && busFilter !== 'all') ||
+    sourceFilter !== 'all' ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo) ||
+    Boolean(timeFrom) ||
+    Boolean(timeTo);
+
+  const filterValidationError = useMemo(() => {
+    if (dateFrom && dateTo && dateFrom > dateTo) {
+      return 'Ngày bắt đầu không thể lớn hơn ngày kết thúc.';
+    }
+    const tf = parseClockMinutes(timeFrom);
+    const tt = parseClockMinutes(timeTo);
+    if (tf !== null && tt !== null && tf > tt) {
+      return 'Giờ bắt đầu không thể lớn hơn giờ kết thúc.';
+    }
+    return null;
+  }, [dateFrom, dateTo, timeFrom, timeTo]);
+
+  // Danh sách chuyến theo phạm vi phân quyền RBAC (chưa áp bộ lọc giao diện)
+  const roleScopedTrips = useMemo(() => {
     if (session?.role === 'parent' && allowedBusCodes.length === 0) {
       return [];
     }
@@ -187,6 +287,19 @@ export function TripHistoryReplay({
       if (allowedSet.size > 0 && !allowedSet.has(toLiveBusCode(t.busCode))) {
         return false;
       }
+      return true;
+    });
+  }, [tripRecords, allowedBusCodes, session?.role]);
+
+  // Lọc danh sách chuyến theo xe, nguồn dữ liệu và khoảng ngày/giờ
+  const scopedTrips = useMemo(() => {
+    if (filterValidationError) return [];
+    const fromMs = parseLocalDateBounds(dateFrom, false);
+    const toMs = parseLocalDateBounds(dateTo, true);
+    const fromClockMin = parseClockMinutes(timeFrom);
+    const toClockMin = parseClockMinutes(timeTo);
+
+    return roleScopedTrips.filter((t) => {
       if (
         canSelectAnyBus &&
         busFilter !== 'all' &&
@@ -197,9 +310,48 @@ export function TripHistoryReplay({
       if (sourceFilter !== 'all' && t.source !== sourceFilter) {
         return false;
       }
+
+      const tripStart = t.startedAt || t.endedAt;
+      const tripEnd = Math.max(t.endedAt || tripStart, tripStart);
+
+      if (fromMs !== null && tripEnd < fromMs) {
+        return false;
+      }
+      if (toMs !== null && tripStart > toMs) {
+        return false;
+      }
+
+      if (fromClockMin !== null || toClockMin !== null) {
+        const sDate = new Date(tripStart);
+        const eDate = new Date(tripEnd);
+        const sMin = sDate.getHours() * 60 + sDate.getMinutes();
+        const eMin = eDate.getHours() * 60 + eDate.getMinutes();
+        const minClock = Math.min(sMin, eMin);
+        const maxClock = Math.max(sMin, eMin);
+
+        if (fromClockMin !== null && toClockMin !== null) {
+          // Khớp khi chuyến có giao nhau với khung giờ [fromClockMin, toClockMin]
+          if (maxClock < fromClockMin || minClock > toClockMin) return false;
+        } else if (fromClockMin !== null) {
+          if (maxClock < fromClockMin) return false;
+        } else if (toClockMin !== null) {
+          if (minClock > toClockMin) return false;
+        }
+      }
+
       return true;
     });
-  }, [tripRecords, allowedBusCodes, canSelectAnyBus, busFilter, sourceFilter]);
+  }, [
+    roleScopedTrips,
+    filterValidationError,
+    canSelectAnyBus,
+    busFilter,
+    sourceFilter,
+    dateFrom,
+    dateTo,
+    timeFrom,
+    timeTo,
+  ]);
 
   // Tự động phát hiện các đoạn chuyến bị ngắt gần nhau để gợi ý gộp 1 chạm
   const stitchablePairs = useMemo(
@@ -471,7 +623,9 @@ export function TripHistoryReplay({
                 Lịch sử hành trình & Phát lại tuyến xe
               </h1>
               <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
-                {scopedTrips.length} chuyến đã lưu
+                {hasActiveFilters
+                  ? `${scopedTrips.length} / ${roleScopedTrips.length} chuyến khớp lọc`
+                  : `${roleScopedTrips.length} chuyến đã lưu`}
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-500 sm:text-sm">
@@ -591,70 +745,245 @@ export function TripHistoryReplay({
         </div>
       )}
 
-      {/* Bộ lọc nhanh */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-2">
-          {canSelectAnyBus && (
-            <select
-              value={busFilter}
-              onChange={(e) => setBusFilter(e.target.value)}
-              aria-label="Lọc lịch sử theo xe buýt"
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-900 outline-none focus:border-amber-500"
-            >
-              <option value="all">Tất cả xe buýt ({snapshot.buses.length})</option>
-              {snapshot.buses.map((b) => {
-                const code = toLiveBusCode(b.id);
-                return (
-                  <option key={b.id} value={code}>
-                    {code} — {b.plateNumber} ({b.driverName})
-                  </option>
-                );
-              })}
-            </select>
-          )}
-
-          <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 text-xs font-bold">
-            {(
-              [
-                { id: 'all', label: 'Tất cả' },
-                { id: 'real_gps', label: 'GPS thật' },
-                { id: 'simulated', label: 'Mô phỏng' },
-                { id: 'sample', label: 'Chuyến mẫu' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setSourceFilter(tab.id)}
-                className={cn(
-                  'rounded-lg px-3 py-1.5 transition',
-                  sourceFilter === tab.id
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                )}
+      {/* Bộ lọc nhanh theo xe, nguồn dữ liệu & khoảng thời gian */}
+      <div className="space-y-3 rounded-2xl border border-slate-200 bg-white px-4 py-3.5 shadow-2xs">
+        {/* Hàng 1: Xe buýt + Nguồn dữ liệu + Đếm kết quả & Xóa bộ lọc */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {canSelectAnyBus && (
+              <select
+                value={busFilter}
+                onChange={(e) => setBusFilter(e.target.value)}
+                aria-label="Lọc lịch sử theo xe buýt"
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-900 outline-none focus:border-amber-500"
               >
-                {tab.label}
+                <option value="all">Tất cả xe buýt ({snapshot.buses.length})</option>
+                {snapshot.buses.map((b) => {
+                  const code = toLiveBusCode(b.id);
+                  return (
+                    <option key={b.id} value={code}>
+                      {code} — {b.plateNumber} ({b.driverName})
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+
+            <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 text-xs font-bold">
+              {(
+                [
+                  { id: 'all', label: 'Tất cả' },
+                  { id: 'real_gps', label: 'GPS thật' },
+                  { id: 'simulated', label: 'Mô phỏng' },
+                  { id: 'sample', label: 'Chuyến mẫu' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSourceFilter(tab.id)}
+                  className={cn(
+                    'rounded-lg px-3 py-1.5 transition',
+                    sourceFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-bold text-slate-700">
+              Hiển thị{' '}
+              <span className="font-mono text-slate-950">
+                {scopedTrips.length}
+              </span>
+              /{roleScopedTrips.length} chuyến
+            </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-bold text-rose-700 transition hover:bg-rose-100"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Xóa bộ lọc</span>
               </button>
-            ))}
+            )}
           </div>
         </div>
 
-        <p className="text-xs text-slate-500">
-          Mỗi khi Tài xế bấm <strong>Kết thúc chuyến</strong> hoặc hoàn thành 1
-          vòng tuyến, hành trình tự động lưu vào đây.
-        </p>
+        {/* Hàng 2: Lọc theo khoảng ngày & khung giờ trong ngày */}
+        <div className="flex flex-col gap-2.5 border-t border-slate-100 pt-3 lg:flex-row lg:items-center lg:justify-between">
+          {/* Nút chọn nhanh khoảng ngày + ca sáng/chiều */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500">
+              <Calendar className="h-3.5 w-3.5 text-amber-600" />
+              Thời gian:
+            </span>
+            {(
+              [
+                { id: 'all', label: 'Mọi ngày' },
+                { id: 'today', label: 'Hôm nay' },
+                { id: 'yesterday', label: 'Hôm qua' },
+                { id: 'last_7d', label: '7 ngày' },
+                { id: 'last_30d', label: '30 ngày' },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => applyDatePreset(preset.id)}
+                className={cn(
+                  'rounded-lg border px-2.5 py-1 text-[11px] font-bold transition',
+                  datePreset === preset.id
+                    ? 'border-slate-900 bg-slate-900 text-amber-400'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100'
+                )}
+              >
+                {preset.label}
+              </button>
+            ))}
+
+            <span className="mx-0.5 hidden h-4 w-px bg-slate-200 sm:inline-block" />
+
+            <button
+              type="button"
+              onClick={() => {
+                if (timeFrom === '05:00' && timeTo === '11:59') {
+                  setTimeFrom('');
+                  setTimeTo('');
+                } else {
+                  setTimeFrom('05:00');
+                  setTimeTo('11:59');
+                }
+              }}
+              className={cn(
+                'rounded-lg border px-2.5 py-1 text-[11px] font-bold transition',
+                timeFrom === '05:00' && timeTo === '11:59'
+                  ? 'border-amber-400 bg-amber-100 text-amber-950'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              )}
+            >
+              Ca sáng
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (timeFrom === '12:00' && timeTo === '20:00') {
+                  setTimeFrom('');
+                  setTimeTo('');
+                } else {
+                  setTimeFrom('12:00');
+                  setTimeTo('20:00');
+                }
+              }}
+              className={cn(
+                'rounded-lg border px-2.5 py-1 text-[11px] font-bold transition',
+                timeFrom === '12:00' && timeTo === '20:00'
+                  ? 'border-violet-400 bg-violet-100 text-violet-950'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              )}
+            >
+              Ca chiều
+            </button>
+          </div>
+
+          {/* Ô chọn tùy chỉnh Từ ngày -> Đến ngày & Từ giờ -> Đến giờ */}
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+            <label className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">
+              <span className="shrink-0">Từ ngày</span>
+              <input
+                type="date"
+                aria-label="Lọc từ ngày"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setDatePreset(
+                    e.target.value || dateTo ? 'custom' : 'all'
+                  );
+                }}
+                className="min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold text-slate-900 outline-none"
+              />
+            </label>
+
+            <label className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">
+              <span className="shrink-0">Đến ngày</span>
+              <input
+                type="date"
+                aria-label="Lọc đến ngày"
+                value={dateTo}
+                onChange={(e) => {
+                  setDateTo(e.target.value);
+                  setDatePreset(
+                    dateFrom || e.target.value ? 'custom' : 'all'
+                  );
+                }}
+                className="min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold text-slate-900 outline-none"
+              />
+            </label>
+
+            <label className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">
+              <Clock className="h-3 w-3 shrink-0 text-slate-400" />
+              <span className="shrink-0">Từ giờ</span>
+              <input
+                type="time"
+                aria-label="Lọc từ giờ"
+                value={timeFrom}
+                onChange={(e) => setTimeFrom(e.target.value)}
+                className="min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold text-slate-900 outline-none"
+              />
+            </label>
+
+            <label className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">
+              <span className="shrink-0">Đến giờ</span>
+              <input
+                type="time"
+                aria-label="Lọc đến giờ"
+                value={timeTo}
+                onChange={(e) => setTimeTo(e.target.value)}
+                className="min-w-0 flex-1 bg-transparent font-mono text-[11px] font-bold text-slate-900 outline-none"
+              />
+            </label>
+          </div>
+        </div>
+
+        {filterValidationError && (
+          <p
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700"
+          >
+            {filterValidationError}
+          </p>
+        )}
       </div>
 
       {scopedTrips.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
           <History className="mx-auto h-10 w-10 text-slate-300" />
           <p className="mt-3 text-sm font-bold text-slate-800">
-            Chưa có chuyến đi nào khớp bộ lọc hiện tại
+            {filterValidationError
+              ? filterValidationError
+              : 'Chưa có chuyến đi nào khớp bộ lọc thời gian hiện tại'}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Khi tài xế hoàn thành chuyến (GPS thật hoặc mô phỏng), tuyến đường đã
-            đi sẽ tự động hiển thị để bạn xem lại và phát lại.
+            {hasActiveFilters
+              ? 'Hãy thử mở rộng khoảng ngày/giờ hoặc đặt lại bộ lọc để xem toàn bộ lịch sử chuyến đã lưu.'
+              : 'Khi tài xế hoàn thành chuyến (GPS thật hoặc mô phỏng), tuyến đường đã đi sẽ tự động hiển thị để bạn xem lại và phát lại.'}
           </p>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-amber-400 transition hover:bg-slate-800"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Đặt lại toàn bộ bộ lọc</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
