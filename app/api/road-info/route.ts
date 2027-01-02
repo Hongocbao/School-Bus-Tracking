@@ -180,11 +180,16 @@ async function queryOverpassRoad(
 async function queryNominatimReverse(
   lat: number,
   lng: number
-): Promise<{ roadName: string; address: string } | null> {
+): Promise<{
+  roadName: string;
+  address: string;
+  highwayType: string | null;
+  extratags: Record<string, string>;
+} | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4200);
   try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&addressdetails=1&accept-language=vi&lat=${lat.toFixed(
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&addressdetails=1&extratags=1&accept-language=vi&lat=${lat.toFixed(
       6
     )}&lon=${lng.toFixed(6)}`;
     const res = await fetch(url, {
@@ -198,6 +203,9 @@ async function queryNominatimReverse(
     const data = (await res.json()) as {
       name?: string;
       display_name?: string;
+      category?: string;
+      type?: string;
+      extratags?: Record<string, string>;
       address?: {
         road?: string;
         house_number?: string;
@@ -226,12 +234,20 @@ async function queryNominatimReverse(
       addr?.city_district || addr?.county,
       addr?.city,
     ].filter(Boolean);
+    const nomHighway =
+      data.category === 'highway' &&
+      data.type &&
+      !IGNORED_HIGHWAYS.has(data.type)
+        ? data.type
+        : null;
     return {
       roadName,
       address:
         parts.length > 0
           ? parts.join(', ')
           : data.display_name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+      highwayType: nomHighway,
+      extratags: data.extratags ?? {},
     };
   } catch {
     return null;
@@ -334,8 +350,19 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  const highwayType = primary?.hw ?? 'secondary';
-  const rule = deriveVietnamRoadRule(highwayType, primary?.tags);
+  // Nếu Overpass không trả về maxspeed (hoặc bị giới hạn trên edge), đọc trực tiếp extratags từ Nominatim (maxspeed / maxspeed:bus)
+  if (osmSpeed === null && nominatim?.extratags) {
+    osmSpeed =
+      parseOsmMaxSpeed(nominatim.extratags['maxspeed:bus']) ??
+      parseOsmMaxSpeed(nominatim.extratags.maxspeed);
+  }
+
+  const mergedTags: Record<string, string> = {
+    ...(nominatim?.extratags ?? {}),
+    ...(primary?.tags ?? {}),
+  };
+  const highwayType = primary?.hw ?? nominatim?.highwayType ?? 'secondary';
+  const rule = deriveVietnamRoadRule(highwayType, mergedTags);
   const speedLimitKmh = osmSpeed ?? rule.speedLimitKmh;
   const speedLimitSource: 'osm_maxspeed' | 'vn_tt38_rule' =
     osmSpeed !== null ? 'osm_maxspeed' : 'vn_tt38_rule';
