@@ -63,6 +63,7 @@ export function ParentApp() {
   const { session } = useAuth();
   const {
     snapshot,
+    supportTickets,
     tripRecords,
     simRunning,
     simTargetBusId,
@@ -393,6 +394,42 @@ export function ParentApp() {
     enabled: Boolean(bus),
   });
 
+  // Hiển thị ngay phản hồi mới nhất từ Tài xế hoặc Điều hành cho phiếu của chính phụ huynh này (trong vòng 6 giờ)
+  const latestDriverOrAdminReply = useMemo(() => {
+    if (!student) return null;
+    const phoneDigits = student.parentPhone.replace(/\D/g, '');
+    const cutoff = Date.now() - 6 * 3600 * 1000;
+    const matching = supportTickets.filter(
+      (t) =>
+        t.studentId === student.id ||
+        (Boolean(phoneDigits) &&
+          t.senderPhone.replace(/\D/g, '') === phoneDigits)
+    );
+    let best: {
+      ticketSubject: string;
+      senderName: string;
+      message: string;
+      createdAt: string;
+      ms: number;
+    } | null = null;
+    for (const t of matching) {
+      for (const r of t.replies ?? []) {
+        if (r.senderRole !== 'driver' && r.senderRole !== 'admin') continue;
+        const ms = new Date(r.createdAt).getTime();
+        if (ms >= cutoff && (!best || ms > best.ms)) {
+          best = {
+            ticketSubject: t.subject,
+            senderName: r.senderName,
+            message: r.message,
+            createdAt: r.createdAt,
+            ms,
+          };
+        }
+      }
+    }
+    return best;
+  }, [supportTickets, student]);
+
   /** Phụ huynh báo khẩn cấp 1 chạm tới Điều hành Admin khi xe lệch tuyến / bất thường (an toàn hơn gọi trực tiếp làm tài xế mất tập trung) */
   const handleEscalateOffRouteToAdmin = async () => {
     if (!bus || !student || sendingSosAdmin) return;
@@ -567,6 +604,31 @@ export function ParentApp() {
           </div>
         )}
       </div>
+
+      {/* Phản hồi nhanh mới nhất từ Tài xế / Văn phòng Điều hành */}
+      {latestDriverOrAdminReply && (
+        <div className="flex items-start gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-emerald-950 shadow-2xs">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+            <CheckCircle2 className="h-5 w-5" />
+          </div>
+          <div className="min-w-0 flex-1 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-extrabold text-emerald-900">
+                Phản hồi mới từ {latestDriverOrAdminReply.senderName}
+              </span>
+              <span className="text-emerald-700">
+                • {formatRelativeMinutes(latestDriverOrAdminReply.createdAt)}
+              </span>
+            </div>
+            <p className="mt-1 text-sm font-bold text-slate-900">
+              {latestDriverOrAdminReply.message}
+            </p>
+            <p className="mt-0.5 text-[11px] text-emerald-800/80">
+              Về yêu cầu: {latestDriverOrAdminReply.ticketSubject}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Cảnh báo tự động: Vượt tốc độ hoặc Dừng bất chợt giữa đường */}
       {bus && isBusActivelyRunning && roadSpeed.compliance.state === 'overspeed' && (

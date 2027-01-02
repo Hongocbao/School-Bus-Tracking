@@ -11,6 +11,7 @@ import {
 import {
   Bus,
   BusRoute,
+  CustomSpeedZone,
   GeoPoint,
   GpsTrailPoint,
   IncidentAlert,
@@ -68,6 +69,8 @@ export interface BusMapProps {
   /** Các tuyến đường phụ / dự phòng vẽ nét nhạt kiểu Google Maps */
   alternativeRoutes?: RouteAlternativePath[];
   onSelectAlternativeRoute?: (routeOptionId: string) => void;
+  /** Các vùng giới hạn tốc độ riêng do Admin cấu hình (vẽ vòng tròn tím + biển tốc độ) */
+  speedZones?: CustomSpeedZone[];
   heightClassName?: string;
   className?: string;
 }
@@ -346,6 +349,7 @@ export default function BusMapInner({
   onPickCoordinate,
   alternativeRoutes = [],
   onSelectAlternativeRoute,
+  speedZones = [],
   heightClassName = 'h-[480px]',
   className,
 }: BusMapProps) {
@@ -358,6 +362,7 @@ export default function BusMapInner({
   const customStopLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const incidentLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const deviationLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const speedZoneLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const accuracyLayerRef = useRef<L.Circle | null>(null);
   const targetMarkerRef = useRef<L.Marker | null>(null);
   const pickMarkerRef = useRef<L.Marker | null>(null);
@@ -405,6 +410,7 @@ export default function BusMapInner({
     customStopLayerGroupRef.current = L.layerGroup().addTo(map);
     incidentLayerGroupRef.current = L.layerGroup().addTo(map);
     deviationLayerGroupRef.current = L.layerGroup().addTo(map);
+    speedZoneLayerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
     const observer = new ResizeObserver(() => {
@@ -986,6 +992,55 @@ export default function BusMapInner({
       }).addTo(devGroup);
     });
   }, [deviationLines]);
+
+  // 9b. Vẽ các Vùng giới hạn tốc độ riêng của Admin (vòng tròn tím + biển báo tròn viền đỏ)
+  useEffect(() => {
+    const zoneGroup = speedZoneLayerGroupRef.current;
+    if (!zoneGroup) return;
+    zoneGroup.clearLayers();
+
+    speedZones.forEach((zone) => {
+      const color = zone.isActive ? '#7C3AED' : '#94A3B8';
+      L.circle([zone.lat, zone.lng], {
+        radius: zone.radiusMeters,
+        color,
+        weight: 2.2,
+        dashArray: '6 5',
+        fillColor: color,
+        fillOpacity: zone.isActive ? 0.14 : 0.05,
+        interactive: false,
+      }).addTo(zoneGroup);
+
+      L.marker([zone.lat, zone.lng], {
+        interactive: true,
+        zIndexOffset: 620,
+        icon: L.divIcon({
+          className: 'custom-speed-zone-marker',
+          html: `
+            <div style="transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;">
+              <div style="width:32px;height:32px;border-radius:9999px;background:#FFFFFF;border:3.5px solid ${
+                zone.isActive ? '#DC2626' : '#94A3B8'
+              };color:#0F172A;font-size:12px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 10px rgba(15,23,42,0.28);font-family:var(--font-mono),monospace;">
+                ${zone.speedLimitKmh}
+              </div>
+              <div style="margin-top:2px;padding:1.5px 6px;border-radius:999px;background:${
+                zone.isActive ? '#5B21B6' : '#64748B'
+              };color:#FFFFFF;font-size:9.5px;font-weight:700;white-space:nowrap;max-width:170px;overflow:hidden;text-overflow:ellipsis;">
+                ${escapeHtml(zone.name)} (${zone.radiusMeters}m)
+              </div>
+            </div>
+          `,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        }),
+      })
+        .bindTooltip(
+          `${zone.name} • Tối đa ${zone.speedLimitKmh} km/h (bán kính ${zone.radiusMeters}m)`,
+          { direction: 'top' }
+        )
+        .addTo(zoneGroup);
+    });
+  }, [speedZones]);
 
   // 10. Cập nhật mượt marker xe buýt theo thời gian thực (không unmount)
   useEffect(() => {

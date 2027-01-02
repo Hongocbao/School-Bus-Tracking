@@ -48,6 +48,7 @@ import {
   getPolylineLengthKm,
   haversineDistanceKm,
   liveGpsService,
+  safetyService,
   toLiveBusCode,
   toStoreBusId,
   trackingStore,
@@ -55,6 +56,7 @@ import {
 import {
   Bus,
   CustomMapStop,
+  CustomSpeedZone,
   GeoPoint,
   GpsTrailPoint,
   LiveGpsPayload,
@@ -141,6 +143,14 @@ export function LiveTrackViewer() {
   const [locatingViewer, setLocatingViewer] = useState(false);
   const [savingTrip, setSavingTrip] = useState(false);
   const [savingChildStop, setSavingChildStop] = useState(false);
+  const [speedZones, setSpeedZones] = useState<CustomSpeedZone[]>(
+    () => safetyService.getSnapshot().speedZones
+  );
+
+  useEffect(() => {
+    const unsub = safetyService.subscribe((st) => setSpeedZones(st.speedZones));
+    return () => unsub();
+  }, []);
 
   // Tải danh sách trạm tự ghim của xe hiện tại từ localStorage
   useEffect(() => {
@@ -474,6 +484,99 @@ export function LiveTrackViewer() {
       storeBus && busSimModes[storeBus.id] === 'unexpected_stop'
     ),
   });
+
+  // Tự động ghi nhật ký an toàn lên Firebase (/api/safety) khi vượt tốc độ, dừng bất chợt hoặc lệch tuyến (chống trùng 60s)
+  useEffect(() => {
+    const simMode = storeBus ? busSimModes[storeBus.id] ?? 'normal' : 'normal';
+    const isSim = simRunning || simMode !== 'normal';
+    const src: 'real_gps' | 'simulated' = isSim ? 'simulated' : 'real_gps';
+
+    if (roadSpeed.compliance.state === 'overspeed') {
+      void safetyService.recordSafetyEvent({
+        type: 'overspeed',
+        busId: effectiveBus.id,
+        busCode,
+        busPlate: effectiveBus.plateNumber,
+        driverName: effectiveBus.driverName,
+        routeName: route?.name ?? 'Chưa phân tuyến',
+        lat: effectiveBus.currentLat,
+        lng: effectiveBus.currentLng,
+        roadName: roadSpeed.roadInfo?.roadName ?? 'Chưa xác định',
+        address: roadSpeed.roadInfo?.address ?? '',
+        speedKmh: roadSpeed.compliance.speedKmh,
+        speedLimitKmh: roadSpeed.compliance.limitKmh,
+        excessKmh: Math.max(0, roadSpeed.compliance.deltaKmh),
+        zoneName: roadSpeed.roadInfo?.customZoneName,
+        source: src,
+      });
+    } else if (roadSpeed.compliance.state === 'unexpected_stop') {
+      void safetyService.recordSafetyEvent({
+        type: 'unexpected_stop',
+        busId: effectiveBus.id,
+        busCode,
+        busPlate: effectiveBus.plateNumber,
+        driverName: effectiveBus.driverName,
+        routeName: route?.name ?? 'Chưa phân tuyến',
+        lat: effectiveBus.currentLat,
+        lng: effectiveBus.currentLng,
+        roadName: roadSpeed.roadInfo?.roadName ?? 'Chưa xác định',
+        address: roadSpeed.roadInfo?.address ?? '',
+        speedKmh: 0,
+        speedLimitKmh: roadSpeed.compliance.limitKmh,
+        excessKmh: 0,
+        dwellDurationSec: roadSpeed.stoppedDurationSec,
+        zoneName: roadSpeed.roadInfo?.customZoneName,
+        source: src,
+      });
+    } else if (
+      routeDeviation.isOffRoute &&
+      signalState !== 'completed' &&
+      signalState !== 'lost' &&
+      (effectiveBus.tripStatus === 'in_progress' || simMode === 'off_route')
+    ) {
+      void safetyService.recordSafetyEvent({
+        type: 'off_route',
+        busId: effectiveBus.id,
+        busCode,
+        busPlate: effectiveBus.plateNumber,
+        driverName: effectiveBus.driverName,
+        routeName: route?.name ?? 'Chưa phân tuyến',
+        lat: effectiveBus.currentLat,
+        lng: effectiveBus.currentLng,
+        roadName: roadSpeed.roadInfo?.roadName ?? 'Ngoài hành lang tuyến',
+        address: roadSpeed.roadInfo?.address ?? '',
+        speedKmh: effectiveBus.speedKmh,
+        speedLimitKmh: roadSpeed.compliance.limitKmh,
+        excessKmh: 0,
+        deviationMeters: routeDeviation.deviationMeters,
+        source: src,
+      });
+    }
+  }, [
+    roadSpeed.compliance.state,
+    roadSpeed.compliance.speedKmh,
+    roadSpeed.compliance.limitKmh,
+    roadSpeed.compliance.deltaKmh,
+    roadSpeed.stoppedDurationSec,
+    roadSpeed.roadInfo?.roadName,
+    roadSpeed.roadInfo?.address,
+    roadSpeed.roadInfo?.customZoneName,
+    routeDeviation.isOffRoute,
+    routeDeviation.deviationMeters,
+    signalState,
+    effectiveBus.id,
+    effectiveBus.plateNumber,
+    effectiveBus.driverName,
+    effectiveBus.currentLat,
+    effectiveBus.currentLng,
+    effectiveBus.speedKmh,
+    effectiveBus.tripStatus,
+    busCode,
+    route?.name,
+    storeBus,
+    busSimModes,
+    simRunning,
+  ]);
 
   const trackDeviationLines = useMemo(() => {
     if (!routeDeviation.isOffRoute || !routeDeviation.nearestPointOnRoute) {
@@ -949,7 +1052,7 @@ export function LiveTrackViewer() {
             </div>
             <div>
               <p className="text-sm font-extrabold uppercase tracking-wide">
-                Phát hiện xe {busCode} dừng bất chợt giữa đường ({roadSpeed.compliance.label})
+                Phát hiện xe {busCode}: {roadSpeed.compliance.label}
               </p>
               <p className="text-xs text-amber-50">
                 Địa điểm hiện tại:{' '}
@@ -1133,6 +1236,7 @@ export function LiveTrackViewer() {
             isSignalLost={signalState === 'lost'}
             offRouteBusIds={routeDeviation.isOffRoute ? [effectiveBus.id] : []}
             deviationLines={trackDeviationLines}
+            speedZones={speedZones}
             pickMode={pickingTargetOnMap}
             pickHintText="Nhấp lên bản đồ để ghim trạm mới và tính ngay thời gian xe đến theo tốc độ đo"
             pickedPoint={pickingTargetOnMap ? customTargetPoint : null}

@@ -10,6 +10,7 @@ import {
   Map,
   QrCode,
   Route,
+  ShieldAlert,
   UserCheck,
 } from 'lucide-react';
 import { useTracking } from '@/hooks/useTracking';
@@ -21,12 +22,14 @@ import { StudentManagement } from './StudentManagement';
 import { IncidentManagement } from './IncidentManagement';
 import { AccountApprovalManagement } from './AccountApprovalManagement';
 import { SupportTicketManagement } from './SupportTicketManagement';
+import { SafetySpeedManagement } from './SafetySpeedManagement';
 import { QrSharePanel } from '@/components/qr/QrSharePanel';
 import { TripHistoryReplay } from '@/components/history/TripHistoryReplay';
 
 type AdminTab =
   | 'live'
   | 'history'
+  | 'safety'
   | 'approvals'
   | 'buses'
   | 'routes'
@@ -58,6 +61,11 @@ export function AdminDashboard() {
       icon: History,
       badge: tripRecords.length,
       badgeTone: 'neutral',
+    },
+    {
+      id: 'safety',
+      label: 'An toàn & Tốc độ',
+      icon: ShieldAlert,
     },
     {
       id: 'approvals',
@@ -182,6 +190,7 @@ export function AdminDashboard() {
         >
           {activeTab === 'live' && <AdminLiveMonitor />}
           {activeTab === 'history' && <TripHistoryReplay embedded />}
+          {activeTab === 'safety' && <SafetySpeedManagement />}
           {activeTab === 'approvals' && <AccountApprovalManagement />}
           {activeTab === 'buses' && <BusManagement />}
           {activeTab === 'routes' && <RouteStopManagement />}

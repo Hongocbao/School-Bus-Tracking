@@ -85,6 +85,7 @@ import {
   mergeTrailPoints,
   postTelemetryToServer,
   reverseGeocodePoint,
+  safetyService,
   SimulationSpeed,
   toLiveBusCode,
   trackingStore,
@@ -175,6 +176,7 @@ export function DriverApp() {
     updateRouteWaypoints,
     markAttendance,
     reportIncident,
+    replySupportTicket,
     updateBusGps,
     pushToast,
   } = useTracking();
@@ -200,6 +202,7 @@ export function DriverApp() {
   }, [session?.busId, session?.parentPhone, session?.displayName, snapshot.buses]);
 
   const [activeTab, setActiveTab] = useState<DriverTab>('trip');
+  const [replyingTicketId, setReplyingTicketId] = useState<string | null>(null);
   const [supportSubTab, setSupportSubTab] = useState<'incident' | 'contact'>(
     'contact'
   );
@@ -1058,24 +1061,133 @@ export function DriverApp() {
 
   const lastOverspeedVoiceAtRef = useRef<number>(0);
   useEffect(() => {
-    if (driverRoadSpeed.compliance.state !== 'overspeed') return;
-    const now = Date.now();
-    if (now - lastOverspeedVoiceAtRef.current < 15_000) return;
-    lastOverspeedVoiceAtRef.current = now;
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        const utter = new SpeechSynthesisUtterance(
-          `Chú ý, xe đang vượt quá tốc độ cho phép ${driverRoadSpeed.compliance.limitKmh} kilômét trên giờ`
-        );
-        utter.lang = 'vi-VN';
-        utter.rate = 1.05;
-        window.speechSynthesis.cancel();
-        window.speechSynthesis.speak(utter);
-      } catch {
-        // ignore speech errors
+    if (!bus) return;
+    const isSim = isThisBusSimulating && !liveGpsActive;
+    const src: 'real_gps' | 'simulated' = isSim ? 'simulated' : 'real_gps';
+    if (driverRoadSpeed.compliance.state === 'overspeed') {
+      void safetyService.recordSafetyEvent({
+        type: 'overspeed',
+        busId: bus.id,
+        busCode,
+        busPlate: bus.plateNumber,
+        driverName: bus.driverName,
+        routeName: route?.name ?? 'Chưa phân tuyến',
+        lat: lastLivePayload?.lat ?? bus.currentLat,
+        lng: lastLivePayload?.lng ?? bus.currentLng,
+        roadName: driverRoadSpeed.roadInfo?.roadName ?? 'Chưa xác định',
+        address: driverRoadSpeed.roadInfo?.address ?? '',
+        speedKmh: driverRoadSpeed.compliance.speedKmh,
+        speedLimitKmh: driverRoadSpeed.compliance.limitKmh,
+        excessKmh: Math.max(0, driverRoadSpeed.compliance.deltaKmh),
+        zoneName: driverRoadSpeed.roadInfo?.customZoneName,
+        source: src,
+      });
+
+      const now = Date.now();
+      if (now - lastOverspeedVoiceAtRef.current < 15_000) return;
+      lastOverspeedVoiceAtRef.current = now;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          const utter = new SpeechSynthesisUtterance(
+            `Chú ý, xe đang vượt quá tốc độ cho phép ${driverRoadSpeed.compliance.limitKmh} kilômét trên giờ`
+          );
+          utter.lang = 'vi-VN';
+          utter.rate = 1.05;
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(utter);
+        } catch {
+          // ignore speech errors
+        }
       }
+    } else if (driverRoadSpeed.compliance.state === 'unexpected_stop') {
+      void safetyService.recordSafetyEvent({
+        type: 'unexpected_stop',
+        busId: bus.id,
+        busCode,
+        busPlate: bus.plateNumber,
+        driverName: bus.driverName,
+        routeName: route?.name ?? 'Chưa phân tuyến',
+        lat: lastLivePayload?.lat ?? bus.currentLat,
+        lng: lastLivePayload?.lng ?? bus.currentLng,
+        roadName: driverRoadSpeed.roadInfo?.roadName ?? 'Chưa xác định',
+        address: driverRoadSpeed.roadInfo?.address ?? '',
+        speedKmh: 0,
+        speedLimitKmh: driverRoadSpeed.compliance.limitKmh,
+        excessKmh: 0,
+        dwellDurationSec: driverRoadSpeed.stoppedDurationSec,
+        zoneName: driverRoadSpeed.roadInfo?.customZoneName,
+        source: src,
+      });
     }
-  }, [driverRoadSpeed.compliance.state, driverRoadSpeed.compliance.limitKmh]);
+  }, [
+    bus,
+    busCode,
+    route?.name,
+    isThisBusSimulating,
+    liveGpsActive,
+    lastLivePayload?.lat,
+    lastLivePayload?.lng,
+    driverRoadSpeed.compliance.state,
+    driverRoadSpeed.compliance.speedKmh,
+    driverRoadSpeed.compliance.limitKmh,
+    driverRoadSpeed.compliance.deltaKmh,
+    driverRoadSpeed.stoppedDurationSec,
+    driverRoadSpeed.roadInfo?.roadName,
+    driverRoadSpeed.roadInfo?.address,
+    driverRoadSpeed.roadInfo?.customZoneName,
+  ]);
+
+  // Các yêu cầu xác nhận nhanh từ Phụ huynh / Quản trị gửi tới xe này chưa trả lời
+  const pendingDriverReasonTickets = useMemo(() => {
+    if (!bus) return [];
+    return supportTickets.filter(
+      (t) =>
+        t.target === 'driver' &&
+        t.busId === bus.id &&
+        t.status !== 'resolved' &&
+        t.senderRole !== 'driver'
+    );
+  }, [supportTickets, bus]);
+
+  const handleQuickDriverReasonReply = async (
+    ticketId: string,
+    reasonText: string,
+    alsoReportCritical = false
+  ) => {
+    if (!bus || replyingTicketId) return;
+    setReplyingTicketId(ticketId);
+    try {
+      const addr = driverRoadSpeed.roadInfo?.address
+        ? ` (tại ${driverRoadSpeed.roadInfo.address})`
+        : '';
+      await replySupportTicket({
+        ticketId,
+        senderName: `TX. ${bus.driverName}`,
+        senderRole: 'driver',
+        message: `${reasonText}${addr}.`,
+        nextStatus: 'resolved',
+      });
+      if (alsoReportCritical) {
+        await reportIncident({
+          busId: bus.id,
+          type: 'breakdown',
+          severity: 'critical',
+          title: `Tài xế báo sự cố khẩn: ${bus.plateNumber}`,
+          description: `${reasonText}${addr}. Đề nghị Văn phòng điều hành hỗ trợ ngay.`,
+          locationName:
+            driverRoadSpeed.roadInfo?.address ??
+            `${(lastLivePayload?.lat ?? bus.currentLat).toFixed(5)}, ${(lastLivePayload?.lng ?? bus.currentLng).toFixed(5)}`,
+        });
+      }
+      pushToast({
+        type: 'success',
+        title: 'Đã gửi xác nhận 1 chạm tới Phụ huynh & Admin!',
+        description: reasonText,
+      });
+    } finally {
+      setReplyingTicketId(null);
+    }
+  };
 
   const driverDeviationLines = useMemo(() => {
     if (
@@ -1315,6 +1427,101 @@ export function DriverApp() {
               Lưu vào Lịch sử
             </button>
           </div>
+        </div>
+      )}
+
+      {/* PHẢN HỒI NHANH 1 CHẠM KHI PHỤ HUYNH / ADMIN YÊU CẦU XÁC NHẬN LÝ DO LỆCH TUYẾN / TRỄ GIỜ */}
+      {pendingDriverReasonTickets.length > 0 && (
+        <div
+          role="region"
+          aria-label="Phản hồi nhanh 1 chạm cho Phụ huynh"
+          className="mb-3 rounded-2xl border-2 border-violet-400 bg-violet-50 p-4 shadow-sm"
+        >
+          {(() => {
+            const ticket = pendingDriverReasonTickets[0];
+            const isBusy = replyingTicketId === ticket.id;
+            return (
+              <>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-violet-600 px-2.5 py-0.5 text-[10.5px] font-extrabold text-white">
+                      <Send className="h-3 w-3" />
+                      Yêu cầu xác nhận từ{' '}
+                      {ticket.senderRole === 'parent' ? 'Phụ huynh' : 'Quản trị'} (
+                      {pendingDriverReasonTickets.length})
+                    </span>
+                    <p className="mt-1.5 text-xs font-extrabold text-violet-950">
+                      {ticket.senderName}
+                      {ticket.studentName ? ` (bé ${ticket.studentName})` : ''}:{' '}
+                      {ticket.subject}
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-snug text-violet-900/90">
+                      {ticket.message}
+                    </p>
+                  </div>
+                </div>
+
+                <p className="mt-2.5 text-[10.5px] font-bold text-violet-800">
+                  Chạm 1 nút để phản hồi an toàn khi dừng đèn đỏ (không cần gõ chữ):
+                </p>
+                <div className="mt-2 grid grid-cols-2 gap-2 text-xs font-extrabold">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() =>
+                      void handleQuickDriverReasonReply(
+                        ticket.id,
+                        'Đang đi đường tránh kẹt xe / ùn tắc, các bé trên xe đều an toàn'
+                      )
+                    }
+                    className="flex min-h-12 items-center justify-center rounded-xl border border-amber-300 bg-amber-100 px-2.5 py-2 text-center text-amber-950 transition hover:bg-amber-200 active:scale-[0.98] disabled:opacity-50"
+                  >
+                    🚦 Tránh kẹt xe
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() =>
+                      void handleQuickDriverReasonReply(
+                        ticket.id,
+                        'Đoạn đường cũ đang ngập nước / cấm tạm thời, xe phải vòng đường phụ'
+                      )
+                    }
+                    className="flex min-h-12 items-center justify-center rounded-xl border border-sky-300 bg-sky-100 px-2.5 py-2 text-center text-sky-950 transition hover:bg-sky-200 active:scale-[0.98] disabled:opacity-50"
+                  >
+                    🚧 Đường ngập / cấm
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() =>
+                      void handleQuickDriverReasonReply(
+                        ticket.id,
+                        'Xe đang quay lại đúng hành lang tuyến, dự kiến về đúng lộ trình sau ít phút'
+                      )
+                    }
+                    className="flex min-h-12 items-center justify-center rounded-xl border border-emerald-300 bg-emerald-100 px-2.5 py-2 text-center text-emerald-950 transition hover:bg-emerald-200 active:scale-[0.98] disabled:opacity-50"
+                  >
+                    🔄 Đang quay lại tuyến
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() =>
+                      void handleQuickDriverReasonReply(
+                        ticket.id,
+                        'Xe đang gặp sự cố kỹ thuật / cần Văn phòng điều hành hỗ trợ khẩn',
+                        true
+                      )
+                    }
+                    className="flex min-h-12 items-center justify-center rounded-xl border border-rose-300 bg-rose-600 px-2.5 py-2 text-center text-white transition hover:bg-rose-700 active:scale-[0.98] disabled:opacity-50"
+                  >
+                    🆘 Cần hỗ trợ khẩn
+                  </button>
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
 

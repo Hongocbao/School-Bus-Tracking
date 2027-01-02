@@ -120,14 +120,18 @@ export function SpeedLimitWidget({
               <span
                 className={cn(
                   'rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold',
-                  isDark
-                    ? 'bg-slate-700/80 text-slate-300'
-                    : 'bg-white text-slate-600 border border-slate-200'
+                  roadInfo.speedLimitSource === 'admin_zone'
+                    ? 'bg-violet-600 text-white'
+                    : isDark
+                      ? 'bg-slate-700/80 text-slate-300'
+                      : 'bg-white text-slate-600 border border-slate-200'
                 )}
               >
-                {roadInfo.speedLimitSource === 'osm_maxspeed'
-                  ? 'OSM thật'
-                  : 'TT38/2024'}
+                {roadInfo.speedLimitSource === 'admin_zone'
+                  ? 'Vùng Admin'
+                  : roadInfo.speedLimitSource === 'osm_maxspeed'
+                    ? 'OSM thật'
+                    : 'TT38/2024'}
               </span>
             )}
           </div>

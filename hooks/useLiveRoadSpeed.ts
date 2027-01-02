@@ -7,8 +7,15 @@ import {
   findNearestRouteStop,
   getCachedRoadInfo,
   haversineDistanceKm,
+  matchCustomSpeedZone,
+  safetyService,
 } from '@/services';
-import { RoadSegmentInfo, SpeedComplianceResult, Stop } from '@/types';
+import {
+  CustomSpeedZone,
+  RoadSegmentInfo,
+  SpeedComplianceResult,
+  Stop,
+} from '@/types';
 
 interface UseLiveRoadSpeedParams {
   lat: number | null | undefined;
@@ -45,7 +52,18 @@ export function useLiveRoadSpeed({
   const [roadInfo, setRoadInfo] = useState<RoadSegmentInfo | null>(() =>
     lat != null && lng != null ? getCachedRoadInfo(lat, lng) : null
   );
+  const [customZones, setCustomZones] = useState<CustomSpeedZone[]>(
+    () => safetyService.getSnapshot().speedZones
+  );
   const [loadingRoad, setLoadingRoad] = useState(false);
+
+  // Lắng nghe danh sách Vùng giới hạn tốc độ riêng của Admin (đồng bộ từ Firebase /api/safety)
+  useEffect(() => {
+    const unsub = safetyService.subscribe((st) => {
+      setCustomZones(st.speedZones);
+    });
+    return () => unsub();
+  }, []);
   const [stoppedSinceMs, setStoppedSinceMs] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -128,20 +146,44 @@ export function useLiveRoadSpeed({
     return Math.max(0, Math.floor((nowMs - stoppedSinceMs) / 1000));
   }, [forceUnexpectedStop, isBusRunning, speedKmh, stoppedSinceMs, nowMs]);
 
+  // Nếu tọa độ xe nằm trong Vùng giới hạn tốc độ riêng do Admin cấu hình -> ưu tiên ghi đè giới hạn tốc độ (nhưng vẫn giữ tên đường thật)
+  const effectiveRoadInfo: RoadSegmentInfo | null = useMemo(() => {
+    if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return roadInfo;
+    }
+    const zoneHit = matchCustomSpeedZone({ lat, lng }, customZones);
+    if (!zoneHit) return roadInfo;
+    const z = zoneHit.zone;
+    return {
+      roadName: roadInfo?.roadName || z.name,
+      address: roadInfo?.address || z.name,
+      highwayType: roadInfo?.highwayType || 'school_zone',
+      highwayLabel: `Vùng tốc độ Admin (${z.radiusMeters}m)`,
+      speedLimitKmh: z.speedLimitKmh,
+      minSpeedKmh: null,
+      slowTrafficKmh: Math.min(8, Math.round(z.speedLimitKmh * 0.25)),
+      speedLimitSource: 'admin_zone',
+      sourceLabel: `Vùng Admin: ${z.name}`,
+      customZoneName: z.name,
+      lat,
+      lng,
+    };
+  }, [lat, lng, roadInfo, customZones]);
+
   const compliance = useMemo(
     () =>
       evaluateSpeedCompliance({
         speedKmh,
-        roadInfo,
+        roadInfo: effectiveRoadInfo,
         isBusRunning,
         nearScheduledStop,
         stoppedDurationSec,
       }),
-    [speedKmh, roadInfo, isBusRunning, nearScheduledStop, stoppedDurationSec]
+    [speedKmh, effectiveRoadInfo, isBusRunning, nearScheduledStop, stoppedDurationSec]
   );
 
   return {
-    roadInfo,
+    roadInfo: effectiveRoadInfo,
     loadingRoad,
     stoppedDurationSec,
     nearScheduledStop,

@@ -82,10 +82,50 @@ export interface RoadSegmentInfo {
   speedLimitKmh: number;
   minSpeedKmh: number | null;
   slowTrafficKmh: number;
-  speedLimitSource: 'osm_maxspeed' | 'vn_tt38_rule';
+  speedLimitSource: 'osm_maxspeed' | 'vn_tt38_rule' | 'admin_zone';
   sourceLabel: string;
+  /** Tên vùng giới hạn tốc độ riêng do Admin cấu hình (nếu xe đang ở trong vùng đó) */
+  customZoneName?: string;
   lat: number;
   lng: number;
+}
+
+/** Vùng giới hạn tốc độ riêng do Quản trị viên cấu hình (VD: cổng trường 30 km/h) — ưu tiên cao hơn OSM */
+export interface CustomSpeedZone {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  radiusMeters: number;
+  speedLimitKmh: number;
+  note?: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export type SafetyEventType = 'overspeed' | 'unexpected_stop' | 'off_route';
+
+/** Nhật ký sự kiện an toàn (vượt tốc độ / dừng bất chợt / lệch tuyến) phục vụ thống kê & xuất báo cáo */
+export interface SafetyTelemetryEvent {
+  id: string;
+  type: SafetyEventType;
+  busId: string;
+  busCode: string;
+  busPlate: string;
+  driverName: string;
+  routeName: string;
+  lat: number;
+  lng: number;
+  roadName: string;
+  address: string;
+  speedKmh: number;
+  speedLimitKmh: number;
+  excessKmh: number;
+  dwellDurationSec?: number;
+  deviationMeters?: number;
+  zoneName?: string;
+  source: 'real_gps' | 'simulated';
+  occurredAt: number;
 }
 
 export type SpeedComplianceState =
