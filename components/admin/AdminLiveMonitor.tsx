@@ -822,6 +822,40 @@ export function AdminLiveMonitor() {
                   <WifiOff className="h-3.5 w-3.5" />
                   <span>Mô phỏng Mất kết nối</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBusSimMode(activeSimTargetBus.id, 'overspeed', {
+                      autoStartIfIdle: true,
+                    })
+                  }
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-bold transition',
+                    activeSimMode === 'overspeed'
+                      ? 'bg-rose-600 text-white ring-2 ring-rose-300/60'
+                      : 'border border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                  )}
+                >
+                  <Gauge className="h-3.5 w-3.5" />
+                  <span>Vượt tốc độ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBusSimMode(activeSimTargetBus.id, 'unexpected_stop', {
+                      autoStartIfIdle: true,
+                    })
+                  }
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-bold transition',
+                    activeSimMode === 'unexpected_stop'
+                      ? 'bg-amber-500 text-slate-950 ring-2 ring-amber-200/70'
+                      : 'border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  )}
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span>Dừng bất chợt</span>
+                </button>
               </div>
             </div>
 

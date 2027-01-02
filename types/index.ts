@@ -13,6 +13,8 @@ export type IncidentType =
   | 'medical'
   | 'off_route'
   | 'signal_lost'
+  | 'overspeed'
+  | 'unexpected_stop'
   | 'other';
 
 export type IncidentSeverity = 'low' | 'medium' | 'critical';
@@ -64,7 +66,61 @@ export interface GpsFilterStats {
 export type LiveTransportMode = 'firebase' | 'demo_local';
 
 /** Chế độ kịch bản mô phỏng của Client thiết bị GPS trên xe */
-export type BusSimAnomalyMode = 'normal' | 'off_route' | 'disconnected';
+export type BusSimAnomalyMode =
+  | 'normal'
+  | 'off_route'
+  | 'disconnected'
+  | 'overspeed'
+  | 'unexpected_stop';
+
+/** Thông tin đoạn đường thật & biển tốc độ cho phép (OpenStreetMap Overpass + Nominatim + TT38/2024 VN) */
+export interface RoadSegmentInfo {
+  roadName: string;
+  address: string;
+  highwayType: string;
+  highwayLabel: string;
+  speedLimitKmh: number;
+  minSpeedKmh: number | null;
+  slowTrafficKmh: number;
+  speedLimitSource: 'osm_maxspeed' | 'vn_tt38_rule';
+  sourceLabel: string;
+  lat: number;
+  lng: number;
+}
+
+export type SpeedComplianceState =
+  | 'normal'
+  | 'warning_overspeed'
+  | 'overspeed'
+  | 'underspeed_highway'
+  | 'slow_traffic'
+  | 'unexpected_stop'
+  | 'stopped_at_stop'
+  | 'idle';
+
+export interface SpeedComplianceResult {
+  state: SpeedComplianceState;
+  speedKmh: number;
+  limitKmh: number;
+  deltaKmh: number;
+  label: string;
+  detail: string;
+  severity: 'ok' | 'info' | 'warning' | 'danger';
+}
+
+export interface DetectedTripStop {
+  id: string;
+  startIndex: number;
+  endIndex: number;
+  lat: number;
+  lng: number;
+  startedAt: number;
+  endedAt: number;
+  durationSec: number;
+  kind: 'scheduled_stop' | 'unexpected_stop';
+  matchedStopName: string | null;
+  distanceToStopMeters: number | null;
+}
 
 /** Trạng thái kết nối GPS từ xe về server */
 export type ConnectionHealthState = 'waiting' | 'online' | 'weak' | 'lost';

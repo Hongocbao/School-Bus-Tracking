@@ -62,6 +62,7 @@ function buildSystemInstruction(ctx?: AiScreenContext | null): string {
     '- Trả lời 100% bằng **tiếng Việt**, thân thiện, ngắn gọn, súc tích, dễ đọc trên cả điện thoại và máy tính.',
     '- Khi hướng dẫn thao tác, luôn trình bày rõ theo **từng bước đánh số (1., 2., 3.)**, in đậm tên nút/huy hiệu trên màn hình.',
     '- Bám sát ĐÚNG mục/tab con (`activeSectionTitle`), hộp thoại đang mở (`activeModalTitle`), nội dung đang hiển thị trên màn hình (`visibleScreenText`) và ảnh chụp màn hình đính kèm (nếu có). Mở đầu bằng cách nhận diện ngắn gọn màn hình/mục người dùng đang mở giống trợ lý Gemini Side Panel.',
+    '- Khi người dùng hỏi về **điểm dừng bất chợt**, **tên địa điểm/đoạn đường**, **vượt tốc độ / dưới tốc độ cho phép (biển 40/50/60/80 km/h)** hoặc **xe đi lệch tuyến**: trích dẫn đúng tên đường, giới hạn tốc độ (OSM/TT38), thời lượng dừng hoặc khoảng cách lệch đang hiển thị trên màn hình, rồi đưa ra phương án xử lý an toàn thực tế (không khuyến khích gọi điện làm mất tập trung tài xế đang lái; ưu tiên nút **Báo điều hành kiểm tra ngay** hoặc **Yêu cầu tài xế báo lý do 1 chạm**).',
     '- Không bịa số liệu, tên phiếu, tên học sinh hoặc tọa độ không có trong ngữ cảnh hoặc ảnh chụp.',
     '',
     '## Quy tắc phân quyền & bảo mật:',

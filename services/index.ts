@@ -9,3 +9,4 @@ export * from './routeFinderService';
 export * from './callService';
 export * from './roadRoutingService';
 export * from './routeMonitorService';
+export * from './roadSpeedService';

@@ -184,6 +184,8 @@ export const INCIDENT_TYPE_META: Record<IncidentType, { label: string }> = {
   medical: { label: 'Y tế / Sức khỏe học sinh' },
   off_route: { label: 'Xe lệch tuyến quy định' },
   signal_lost: { label: 'Mất kết nối GPS' },
+  overspeed: { label: 'Vượt tốc độ cho phép' },
+  unexpected_stop: { label: 'Xe dừng bất chợt giữa đường' },
   other: { label: 'Sự cố khác' },
 };
 

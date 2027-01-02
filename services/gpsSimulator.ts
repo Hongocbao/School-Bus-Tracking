@@ -270,12 +270,22 @@ class GpsSimulator {
 
     const lat = Number(targetPoint.lat.toFixed(6));
     const lng = Number(targetPoint.lng.toFixed(6));
-    const speedKmh = mode === 'off_route' ? 31.5 : Math.max(24, bus.speedKmh || 28);
+    const speedKmh =
+      mode === 'overspeed'
+        ? 74.5
+        : mode === 'unexpected_stop'
+          ? 0
+          : mode === 'off_route'
+            ? 31.5
+            : Math.max(24, bus.speedKmh || 28);
     const roundedHeading = Math.round(heading);
     const nowTs = Date.now();
 
     trackingStore.updateBusTelemetry(bus.id, {
-      status: mode === 'off_route' ? 'delayed' : 'running',
+      status:
+        mode === 'off_route' || mode === 'unexpected_stop' || mode === 'overspeed'
+          ? 'delayed'
+          : 'running',
       tripStatus: 'in_progress',
       currentLat: lat,
       currentLng: lng,
@@ -327,7 +337,11 @@ class GpsSimulator {
       fallbackIsOffRoute: localEval.isOffRoute,
     });
 
-    if (mode === 'off_route' && !this.running && options?.autoStartIfIdle) {
+    if (
+      (mode === 'off_route' || mode === 'overspeed' || mode === 'unexpected_stop') &&
+      !this.running &&
+      options?.autoStartIfIdle
+    ) {
       this.start(busId);
       return;
     }
@@ -416,6 +430,40 @@ class GpsSimulator {
         continue;
       }
 
+      // Xe đang ở kịch bản "Dừng bất chợt giữa đường": giữ nguyên tọa độ, tốc độ 0 km/h nhưng vẫn phát nhịp GPS trực tuyến
+      if (mode === 'unexpected_stop') {
+        const nowTs = Date.now();
+        const stopBusCode = toLiveBusCode(bus.id);
+        const stopTripId =
+          this.simTripIds.get(bus.id) ??
+          (() => {
+            const id = generateTripId(bus.id);
+            this.simTripIds.set(bus.id, id);
+            return id;
+          })();
+        trackingStore.updateBusTelemetry(bus.id, {
+          status: 'delayed',
+          tripStatus: 'in_progress',
+          speedKmh: 0,
+          lastUpdatedAt: new Date(nowTs).toISOString(),
+        });
+        void liveGpsService.publishLiveGps(
+          {
+            busId: stopBusCode,
+            tripId: stopTripId,
+            lat: bus.currentLat,
+            lng: bus.currentLng,
+            speedKmh: 0,
+            heading: bus.heading,
+            accuracy: 8,
+            status: 'running',
+            updatedAt: nowTs,
+          },
+          true
+        );
+        continue;
+      }
+
       const route = snap.routes.find((r) => r.id === bus.routeId) ?? null;
       const stops = snap.stops
         .filter((s) => s.routeId === bus.routeId)
@@ -463,9 +511,11 @@ class GpsSimulator {
 
       const totalLenKm = Math.max(0.5, getPolylineLengthKm(waypoints));
       const baseSpeedKmh =
-        bus.status === 'delayed' && mode === 'normal'
-          ? 16 + Math.random() * 6
-          : 26 + Math.random() * 12;
+        mode === 'overspeed'
+          ? 72 + Math.random() * 8
+          : bus.status === 'delayed' && mode === 'normal'
+            ? 16 + Math.random() * 6
+            : 26 + Math.random() * 12;
 
       const distStepKm = (baseSpeedKmh / 3600) * this.speed * 3.8;
       let nextProgress = bus.routeProgress + distStepKm / totalLenKm;

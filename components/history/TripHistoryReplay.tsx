@@ -4,11 +4,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity,
+  AlertTriangle,
   Calendar,
   CheckCircle2,
   Clock,
   Compass,
   Download,
+  ExternalLink,
   Gauge,
   History,
   Link2,
@@ -19,6 +21,7 @@ import {
   RefreshCw,
   RotateCcw,
   Route as RouteIcon,
+  Search,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -29,8 +32,12 @@ import { useTracking } from '@/hooks/useTracking';
 import { BusMap } from '@/components/map/BusMap';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import {
+  askAiAssistantPrompt,
+  detectTripDwellStops,
+  fetchRoadSegmentInfo,
   findStitchableTripPairs,
   formatCompassDirection,
+  getCachedRoadInfo,
   getPolylineLengthKm,
   SnappedTrailResult,
   snapTrailToRoads,
@@ -41,6 +48,7 @@ import {
   Bus,
   CompletedTripRecord,
   GpsTrailPoint,
+  RoadSegmentInfo,
   TripRecordSource,
 } from '@/types';
 import { cn, formatTime } from '@/lib/utils';
@@ -207,6 +215,17 @@ export function TripHistoryReplay({
   const [snapToRoadEnabled, setSnapToRoadEnabled] = useState(true);
   const [snappingRoad, setSnappingRoad] = useState(false);
   const [snappedResult, setSnappedResult] = useState<SnappedTrailResult | null>(
+    null
+  );
+  // Tra cứu tên đường & tốc độ cho phép tại vị trí con trỏ phát lại và tại các điểm dừng bất chợt
+  const [cursorRoadInfo, setCursorRoadInfo] = useState<RoadSegmentInfo | null>(
+    null
+  );
+  const [loadingCursorRoad, setLoadingCursorRoad] = useState(false);
+  const [stopRoadMap, setStopRoadMap] = useState<
+    Record<string, RoadSegmentInfo>
+  >({});
+  const [loadingStopRoadId, setLoadingStopRoadId] = useState<string | null>(
     null
   );
 
@@ -404,6 +423,81 @@ export function TripHistoryReplay({
 
   const snappedPath = snappedResult?.points ?? null;
   const snappedSource = snappedResult?.source ?? 'raw';
+
+  // Tự động phát hiện mọi điểm dừng >= 30s trên chuyến đang xem (phân biệt Dừng tại trạm vs Dừng bất chợt giữa đường)
+  const tripRouteStops = useMemo(() => {
+    if (!selectedTrip?.routeId) return [];
+    return snapshot.stops
+      .filter((s) => s.routeId === selectedTrip.routeId)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+  }, [snapshot.stops, selectedTrip?.routeId]);
+
+  const detectedTripStops = useMemo(() => {
+    if (!selectedTrip?.path?.length) return [];
+    return detectTripDwellStops(selectedTrip.path, tripRouteStops, 30);
+  }, [selectedTrip?.path, tripRouteStops]);
+
+  // Tự động tra sẵn tên đường & giới hạn tốc độ cho tối đa 4 điểm dừng bất chợt đầu tiên của chuyến
+  useEffect(() => {
+    setCursorRoadInfo(null);
+    if (!detectedTripStops.length) return;
+    let cancelled = false;
+    const targets = detectedTripStops
+      .slice()
+      .sort((a, b) =>
+        a.kind === b.kind ? b.durationSec - a.durationSec : a.kind === 'unexpected_stop' ? -1 : 1
+      )
+      .slice(0, 4);
+
+    void (async () => {
+      for (const ev of targets) {
+        if (cancelled) break;
+        const cached = getCachedRoadInfo(ev.lat, ev.lng);
+        if (cached) {
+          setStopRoadMap((prev) => ({ ...prev, [ev.id]: cached }));
+          continue;
+        }
+        const info = await fetchRoadSegmentInfo(ev.lat, ev.lng);
+        if (!cancelled && info) {
+          setStopRoadMap((prev) => ({ ...prev, [ev.id]: info }));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTrip?.id, detectedTripStops]);
+
+  const handleLookupCursorLocation = async () => {
+    if (!activePoint) return;
+    setLoadingCursorRoad(true);
+    try {
+      const info = await fetchRoadSegmentInfo(activePoint.lat, activePoint.lng);
+      setCursorRoadInfo(info);
+      if (!info) {
+        pushToast({
+          type: 'warning',
+          title: 'Chưa tra được tên đường tại vị trí này',
+          description: 'Bạn có thể bấm mở trực tiếp trên Google Maps để xem chi tiết.',
+        });
+      }
+    } finally {
+      setLoadingCursorRoad(false);
+    }
+  };
+
+  const handleLookupStopLocation = async (stopId: string, lat: number, lng: number) => {
+    setLoadingStopRoadId(stopId);
+    try {
+      const info = await fetchRoadSegmentInfo(lat, lng);
+      if (info) {
+        setStopRoadMap((prev) => ({ ...prev, [stopId]: info }));
+      }
+    } finally {
+      setLoadingStopRoadId(null);
+    }
+  };
 
   const activePath = useMemo(() => {
     if (!selectedTrip) return [];
@@ -1459,6 +1553,76 @@ export function TripHistoryReplay({
                       </div>
                     </div>
 
+                    {/* Tra tên địa điểm & biển tốc độ thật tại đúng thời điểm con trỏ phát lại */}
+                    {activePoint && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-800/70 px-3 py-2 text-[11px]">
+                        <div className="min-w-0 flex-1">
+                          <p className="font-bold text-slate-200">
+                            {cursorRoadInfo ? (
+                              <>
+                                📍 {cursorRoadInfo.address}{' '}
+                                <span className="ml-1 inline-flex items-center rounded-full border border-rose-400/60 bg-white px-1.5 py-0.2 font-mono text-[10px] font-black text-slate-950">
+                                  Tối đa {cursorRoadInfo.speedLimitKmh} km/h
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                Tọa độ lúc {formatClockWithSec(activePoint.updatedAt)}:{' '}
+                                <span className="font-mono text-amber-300">
+                                  {activePoint.lat.toFixed(5)}, {activePoint.lng.toFixed(5)}
+                                </span>
+                              </>
+                            )}
+                          </p>
+                          {cursorRoadInfo && (
+                            <p className="mt-0.5 text-[10.5px] text-slate-400">
+                              {cursorRoadInfo.highwayLabel} • {cursorRoadInfo.sourceLabel}
+                              {activePoint.speedKmh > cursorRoadInfo.speedLimitKmh + 5
+                                ? ` • ⚠️ Lúc này xe chạy ${activePoint.speedKmh} km/h (vượt mức ${cursorRoadInfo.speedLimitKmh} km/h)`
+                                : ''}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={loadingCursorRoad}
+                            onClick={() => void handleLookupCursorLocation()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-slate-700 px-2.5 py-1 font-bold text-white hover:bg-slate-600 disabled:opacity-60"
+                          >
+                            <Search className="h-3 w-3 text-amber-400" />
+                            <span>
+                              {loadingCursorRoad ? 'Đang tra...' : 'Tra tên địa điểm'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const loc =
+                                cursorRoadInfo?.address ??
+                                `${activePoint.lat.toFixed(5)}, ${activePoint.lng.toFixed(5)}`;
+                              askAiAssistantPrompt(
+                                `Trong lịch sử chuyến ${selectedTrip.id} (${selectedTrip.busPlate}), lúc ${formatClockWithSec(activePoint.updatedAt)} xe ở vị trí "${loc}" với tốc độ ${activePoint.speedKmh} km/h${cursorRoadInfo ? ` (đoạn đường cho phép ${cursorRoadInfo.speedLimitKmh} km/h)` : ''}. Hãy phân tích vị trí này có gần trạm đón hay bất thường gì không?`
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 font-bold text-amber-300 hover:bg-amber-500/30"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            <span>Hỏi AI vị trí này</span>
+                          </button>
+                          <a
+                            href={`https://www.google.com/maps/search/?api=1&query=${activePoint.lat},${activePoint.lng}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg bg-slate-700 px-2.5 py-1 font-bold text-slate-200 hover:bg-slate-600"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>Google Maps</span>
+                          </a>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Biểu đồ tốc độ theo thời gian (Speed Profile — nhấp trực tiếp để tua đến thời điểm đó) */}
                     {speedChartData && (
                       <div className="mt-3.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
@@ -1563,6 +1727,161 @@ export function TripHistoryReplay({
                     )}
                   </div>
                 </div>
+              </div>
+
+              {/* Phân tích các điểm xe dừng trên hành trình (tự động phát hiện Dừng bất chợt + tra tên đường & hỏi AI) */}
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                      <AlertTriangle className="h-4 w-4 text-amber-600" />
+                      <span>
+                        Điểm dừng phát hiện &amp; Tra cứu địa điểm trên hành trình (
+                        {detectedTripStops.length})
+                      </span>
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Tự động quét các vị trí xe dừng từ 30 giây trở lên, phân biệt{' '}
+                      <strong>dừng tại trạm quy định</strong> với{' '}
+                      <strong>dừng bất chợt giữa đường</strong> kèm tên đường thật &amp; giới hạn tốc độ.
+                    </p>
+                  </div>
+                </div>
+
+                {detectedTripStops.length === 0 ? (
+                  <p className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
+                    ✓ Không phát hiện điểm dừng bất chợt (≥ 30 giây) nào trong chuyến đi này. Bạn vẫn có thể kéo thanh trượt phát lại phía trên đến bất kỳ điểm nào rồi bấm <strong>Tra tên địa điểm</strong> hoặc <strong>Hỏi AI vị trí này</strong>.
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-2.5">
+                    {detectedTripStops.map((ev) => {
+                      const road = stopRoadMap[ev.id] ?? null;
+                      const isUnexpected = ev.kind === 'unexpected_stop';
+                      return (
+                        <div
+                          key={ev.id}
+                          className={cn(
+                            'rounded-xl border p-3.5 text-xs transition',
+                            isUnexpected
+                              ? 'border-amber-300 bg-amber-50/70'
+                              : 'border-slate-200 bg-slate-50/70'
+                          )}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={cn(
+                                    'rounded-full px-2 py-0.5 text-[10.5px] font-extrabold',
+                                    isUnexpected
+                                      ? 'bg-amber-500 text-slate-950'
+                                      : 'bg-emerald-100 text-emerald-800'
+                                  )}
+                                >
+                                  {isUnexpected
+                                    ? 'Dừng bất chợt giữa đường'
+                                    : `Trạm quy định: ${ev.matchedStopName}`}
+                                </span>
+                                <span className="font-mono text-[11px] font-bold text-slate-700">
+                                  {formatClockWithSec(ev.startedAt)} →{' '}
+                                  {formatClockWithSec(ev.endedAt)} (
+                                  {formatDurationVietnamese(ev.durationSec)})
+                                </span>
+                                {road && (
+                                  <span className="rounded-full border border-rose-300 bg-white px-2 py-0.5 font-mono text-[10px] font-black text-rose-700">
+                                    Giới hạn {road.speedLimitKmh} km/h
+                                  </span>
+                                )}
+                              </div>
+
+                              <p className="mt-1.5 font-bold text-slate-900">
+                                📍{' '}
+                                {road
+                                  ? road.address
+                                  : `Tọa độ (${ev.lat.toFixed(5)}, ${ev.lng.toFixed(5)})`}
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-slate-500">
+                                {road ? `${road.highwayLabel} • ${road.sourceLabel}` : 'Bấm "Tra tên đường" để lấy địa chỉ chính xác từ OpenStreetMap.'}
+                                {ev.distanceToStopMeters !== null && isUnexpected
+                                  ? ` • Cách trạm gần nhất ${ev.distanceToStopMeters}m`
+                                  : ''}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  // Nhảy con trỏ phát lại đến điểm gần thời điểm bắt đầu dừng nhất
+                                  let bestIdx = 0;
+                                  let bestDiff = Infinity;
+                                  for (let i = 0; i < activePath.length; i++) {
+                                    const d = Math.abs(activePath[i].updatedAt - ev.startedAt);
+                                    if (d < bestDiff) {
+                                      bestDiff = d;
+                                      bestIdx = i;
+                                    }
+                                  }
+                                  setIsPlaying(false);
+                                  setCursorIndex(bestIdx);
+                                  if (road) setCursorRoadInfo(road);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-bold text-slate-800 hover:bg-slate-100"
+                              >
+                                <MapPin className="h-3 w-3 text-rose-600" />
+                                <span>Xem trên bản đồ</span>
+                              </button>
+
+                              {!road && (
+                                <button
+                                  type="button"
+                                  disabled={loadingStopRoadId === ev.id}
+                                  onClick={() =>
+                                    void handleLookupStopLocation(ev.id, ev.lat, ev.lng)
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                                >
+                                  <Search className="h-3 w-3" />
+                                  <span>
+                                    {loadingStopRoadId === ev.id
+                                      ? 'Đang tra...'
+                                      : 'Tra tên đường'}
+                                  </span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const loc =
+                                    road?.address ??
+                                    `${ev.lat.toFixed(5)}, ${ev.lng.toFixed(5)}`;
+                                  askAiAssistantPrompt(
+                                    `Phân tích điểm ${isUnexpected ? 'dừng bất chợt giữa đường' : 'dừng tại trạm'} của xe ${selectedTrip.busPlate} (chuyến ${selectedTrip.id}) từ ${formatClockWithSec(ev.startedAt)} đến ${formatClockWithSec(ev.endedAt)} (dừng ${formatDurationVietnamese(ev.durationSec)}) tại địa chỉ "${loc}". Cho biết khu vực này có đặc điểm gì và hướng xử lý nếu nghi ngờ bất thường?`
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 font-bold text-amber-400 hover:bg-slate-800"
+                              >
+                                <Sparkles className="h-3 w-3" />
+                                <span>Hỏi AI điểm dừng</span>
+                              </button>
+
+                              <a
+                                href={`https://www.google.com/maps/search/?api=1&query=${ev.lat},${ev.lng}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-bold text-slate-700 hover:bg-slate-100"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                                <span>Google Maps</span>
+                              </a>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Bảng đối chiếu các trạm xe đã đi qua */}

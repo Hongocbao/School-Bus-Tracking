@@ -16,7 +16,11 @@ import {
   Pause,
   Play,
   School,
+  Send,
+  Share2,
+  ShieldAlert,
   ShieldCheck,
+  Sparkles,
   UserCheck,
   Wifi,
   WifiOff,
@@ -24,7 +28,9 @@ import {
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
 import { useIncrementalRoadTrail } from '@/hooks/useIncrementalRoadTrail';
+import { useLiveRoadSpeed } from '@/hooks/useLiveRoadSpeed';
 import {
+  askAiAssistantPrompt,
   calculateEtaToStop,
   estimateMultiStopEtas,
   evaluateRouteDeviation,
@@ -35,6 +41,7 @@ import {
 } from '@/services';
 import { SCHOOL_INFO } from '@/data/mock';
 import { BusMap } from '@/components/map/BusMap';
+import { SpeedLimitWidget } from '@/components/map/SpeedLimitWidget';
 import { ContactSupportPanel } from '@/components/support/ContactSupportPanel';
 import { QuickCallButton } from '@/components/call/QuickCallButton';
 import { Bus, GpsTrailPoint, LiveGpsPayload } from '@/types';
@@ -61,6 +68,8 @@ export function ParentApp() {
     simTargetBusId,
     toggleSimulation,
     updateStudent,
+    createSupportTicket,
+    reportIncident,
     pushToast,
   } = useTracking();
 
@@ -81,6 +90,8 @@ export function ParentApp() {
   const [editingPickupStop, setEditingPickupStop] = useState(false);
   const [draftStopId, setDraftStopId] = useState<string>('');
   const [savingPickupStop, setSavingPickupStop] = useState(false);
+  const [sendingSosAdmin, setSendingSosAdmin] = useState(false);
+  const [sendingDriverPing, setSendingDriverPing] = useState(false);
   const [livePayload, setLivePayload] = useState<LiveGpsPayload | null>(null);
   const [rawLiveTrail, setRawLiveTrail] = useState<GpsTrailPoint[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -373,6 +384,121 @@ export function ParentApp() {
     !isStaleFromOldShift &&
     (bus?.tripStatus === 'in_progress' || isTrackingBusSimulating);
 
+  const roadSpeed = useLiveRoadSpeed({
+    lat: bus?.currentLat,
+    lng: bus?.currentLng,
+    speedKmh: isStaleFromOldShift ? 0 : bus?.speedKmh ?? 0,
+    isBusRunning: isBusActivelyRunning,
+    routeStops,
+    enabled: Boolean(bus),
+  });
+
+  /** Phụ huynh báo khẩn cấp 1 chạm tới Điều hành Admin khi xe lệch tuyến / bất thường (an toàn hơn gọi trực tiếp làm tài xế mất tập trung) */
+  const handleEscalateOffRouteToAdmin = async () => {
+    if (!bus || !student || sendingSosAdmin) return;
+    setSendingSosAdmin(true);
+    try {
+      const addr =
+        roadSpeed.roadInfo?.address ??
+        `${bus.currentLat.toFixed(5)}, ${bus.currentLng.toFixed(5)}`;
+      const devMeters = busRouteDeviation?.deviationMeters ?? 0;
+      await reportIncident({
+        busId: bus.id,
+        type: 'off_route',
+        severity: 'critical',
+        title: `Phụ huynh báo khẩn: Xe ${bus.plateNumber} lệch tuyến +${devMeters}m`,
+        description: `Phụ huynh ${student.parentName} (bé ${student.fullName}) yêu cầu văn phòng kiểm tra ngay xe ${bus.plateNumber} đang cách tuyến ${route?.code ?? ''} +${devMeters}m tại ${addr}.`,
+        locationName: addr,
+      });
+      await createSupportTicket({
+        senderRole: 'parent',
+        senderName: student.parentName,
+        senderPhone: student.parentPhone,
+        target: 'admin',
+        busId: bus.id,
+        busPlate: bus.plateNumber,
+        studentId: student.id,
+        studentName: student.fullName,
+        category: 'feedback_urgent',
+        subject: `[KHẨN] Kiểm tra xe ${bus.plateNumber} đi lệch tuyến +${devMeters}m`,
+        message: `Xe chở bé ${student.fullName} đang lệch tuyến +${devMeters}m tại ${addr} (tọa độ ${bus.currentLat.toFixed(5)}, ${bus.currentLng.toFixed(5)}). Đề nghị điều hành liên hệ kiểm tra an toàn với tài xế ${bus.driverName}.`,
+      });
+      pushToast({
+        type: 'success',
+        title: 'Đã gửi báo khẩn tới Văn phòng Điều hành!',
+        description:
+          'Quản trị viên đã nhận tọa độ, tên đường và mức lệch để chủ động liên hệ kiểm tra tài xế an toàn.',
+      });
+    } finally {
+      setSendingSosAdmin(false);
+    }
+  };
+
+  /** Gửi yêu cầu nhanh để Tài xế chỉ cần chạm 1 nút báo lý do (không phải gõ hay nghe điện thoại lâu khi đang lái) */
+  const handleRequestDriverReason = async () => {
+    if (!bus || !student || sendingDriverPing) return;
+    setSendingDriverPing(true);
+    try {
+      const addr =
+        roadSpeed.roadInfo?.address ??
+        `${bus.currentLat.toFixed(5)}, ${bus.currentLng.toFixed(5)}`;
+      await createSupportTicket({
+        senderRole: 'parent',
+        senderName: student.parentName,
+        senderPhone: student.parentPhone,
+        target: 'driver',
+        busId: bus.id,
+        busPlate: bus.plateNumber,
+        studentId: student.id,
+        studentName: student.fullName,
+        category: 'feedback_urgent',
+        subject: `Yêu cầu xác nhận lý do xe ${bus.plateNumber} đổi hướng / lệch tuyến`,
+        message: `Phụ huynh bé ${student.fullName} thấy xe đang đi lệch tại ${addr}. Khi dừng đèn đỏ an toàn, nhờ bác tài chọn phản hồi nhanh lý do (tránh kẹt xe / đường cấm / đang quay lại tuyến).`,
+      });
+      pushToast({
+        type: 'success',
+        title: 'Đã gửi yêu cầu xác nhận nhanh tới Tài xế',
+        description: 'Tài xế sẽ chạm chọn lý do nhanh khi dừng an toàn.',
+      });
+    } finally {
+      setSendingDriverPing(false);
+    }
+  };
+
+  /** Chia sẻ link vị trí xe trực tiếp + địa chỉ thật cho người thân / giáo viên chủ nhiệm */
+  const handleShareLiveBusLocation = async () => {
+    if (!bus || !student || typeof window === 'undefined') return;
+    const addr =
+      roadSpeed.roadInfo?.address ??
+      `${bus.currentLat.toFixed(5)}, ${bus.currentLng.toFixed(5)}`;
+    const liveUrl = `${window.location.origin}/track?bus=${encodeURIComponent(
+      busCode ?? 'BUS-01'
+    )}`;
+    const shareText = `Theo dõi xe buýt ${bus.plateNumber} chở bé ${student.fullName} tại ${addr}: ${liveUrl}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `Vị trí xe buýt ${bus.plateNumber}`,
+          text: shareText,
+          url: liveUrl,
+        });
+        return;
+      }
+      await navigator.clipboard.writeText(shareText);
+      pushToast({
+        type: 'success',
+        title: 'Đã sao chép vị trí xe & link theo dõi',
+        description: 'Bạn có thể dán gửi ngay cho người thân hoặc giáo viên chủ nhiệm.',
+      });
+    } catch {
+      pushToast({
+        type: 'info',
+        title: 'Link theo dõi trực tiếp',
+        description: liveUrl,
+      });
+    }
+  };
+
   return (
     <div
       data-ai-section="parent-dashboard"
@@ -442,12 +568,42 @@ export function ParentApp() {
         )}
       </div>
 
-      {/* Cảnh báo tự động: chỉ hiện khi xe đang thực sự chạy chuyến */}
-      {bus && isBusActivelyRunning && busRouteDeviation?.isOffRoute && (
+      {/* Cảnh báo tự động: Vượt tốc độ hoặc Dừng bất chợt giữa đường */}
+      {bus && isBusActivelyRunning && roadSpeed.compliance.state === 'overspeed' && (
         <div
           role="alert"
           data-alert-banner="true"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-orange-400 bg-gradient-to-r from-orange-600 to-rose-600 p-4 text-white shadow-sm"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-rose-400 bg-rose-700 p-4 text-white shadow-sm"
+        >
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-[3.5px] border-rose-200 bg-white font-mono text-sm font-black text-slate-950">
+              {roadSpeed.compliance.limitKmh}
+            </div>
+            <div>
+              <p className="text-sm font-extrabold uppercase tracking-wide">
+                Cảnh báo tốc độ: Xe chở bé {student.fullName} đang vượt giới hạn ({roadSpeed.compliance.speedKmh}/{roadSpeed.compliance.limitKmh} km/h)
+              </p>
+              <p className="mt-0.5 text-xs text-rose-100">
+                Tại đoạn đường <strong>{roadSpeed.roadInfo?.address ?? 'đang xác định'}</strong>. Quản trị điều hành đã nhận tín hiệu giám sát tốc độ.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleEscalateOffRouteToAdmin()}
+            disabled={sendingSosAdmin}
+            className="rounded-xl bg-white px-3 py-1.5 text-xs font-extrabold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+          >
+            Báo điều hành nhắc tài xế
+          </button>
+        </div>
+      )}
+
+      {bus && isBusActivelyRunning && roadSpeed.compliance.state === 'unexpected_stop' && (
+        <div
+          role="alert"
+          data-alert-banner="true"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-amber-400 bg-amber-600 p-4 text-white shadow-sm"
         >
           <div className="flex items-start gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/20">
@@ -455,21 +611,128 @@ export function ParentApp() {
             </div>
             <div>
               <p className="text-sm font-extrabold uppercase tracking-wide">
-                Cảnh báo: Xe chở bé {student.fullName} đang đi lệch tuyến!
+                Xe {bus.plateNumber} đang dừng bất chợt giữa đường ({roadSpeed.compliance.label})
               </p>
-              <p className="mt-0.5 text-xs text-orange-50">
-                Xe {bus.plateNumber} hiện cách lộ trình tuyến{' '}
-                <strong>{route?.code ?? ''}</strong> khoảng{' '}
-                <strong className="font-mono text-white">
-                  +{busRouteDeviation.deviationMeters}m
-                </strong>
-                . Nhà trường đã nhận tín hiệu giám sát — bạn có thể gọi nhanh tài xế hoặc văn phòng bên dưới.
+              <p className="mt-0.5 text-xs text-amber-50">
+                Địa điểm: <strong>{roadSpeed.roadInfo?.address ?? `${bus.currentLat.toFixed(5)}, ${bus.currentLng.toFixed(5)}`}</strong>. Có thể đang kẹt xe hoặc sự cố kỹ thuật.
               </p>
             </div>
           </div>
-          <span className="rounded-full bg-black/30 px-3 py-1 font-mono text-xs font-extrabold text-amber-200">
-            LỆCH +{busRouteDeviation.deviationMeters}m
-          </span>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                askAiAssistantPrompt(
+                  `Xe ${bus.plateNumber} chở bé ${student.fullName} đang dừng bất chợt tại ${roadSpeed.roadInfo?.address ?? 'vị trí hiện tại'} (${roadSpeed.compliance.label}). Hãy giúp tôi kiểm tra địa điểm và cách liên hệ phù hợp.`
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-extrabold text-amber-400 hover:bg-slate-800"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Hỏi AI địa điểm này</span>
+            </button>
+            <a
+              href={`https://www.google.com/maps/search/?api=1&query=${bus.currentLat},${bus.currentLng}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-extrabold text-amber-900 hover:bg-amber-50"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>Google Maps</span>
+            </a>
+          </div>
+        </div>
+      )}
+
+      {/* Cảnh báo tự động: chỉ hiện khi xe đang thực sự chạy chuyến */}
+      {bus && isBusActivelyRunning && busRouteDeviation?.isOffRoute && (
+        <div
+          role="alert"
+          data-alert-banner="true"
+          className="space-y-3 rounded-2xl border-2 border-orange-400 bg-gradient-to-r from-orange-600 to-rose-600 p-4 text-white shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/20">
+                <AlertTriangle className="h-5 w-5 animate-pulse" />
+              </div>
+              <div>
+                <p className="text-sm font-extrabold uppercase tracking-wide">
+                  Cảnh báo: Xe chở bé {student.fullName} đang đi lệch tuyến!
+                </p>
+                <p className="mt-0.5 text-xs text-orange-50">
+                  Xe {bus.plateNumber} hiện cách lộ trình tuyến{' '}
+                  <strong>{route?.code ?? ''}</strong> khoảng{' '}
+                  <strong className="font-mono text-white">
+                    +{busRouteDeviation.deviationMeters}m
+                  </strong>{' '}
+                  tại <strong>{roadSpeed.roadInfo?.address ?? 'vị trí ngoài tuyến'}</strong>. Để an toàn cho tài xế đang lái xe, hãy ưu tiên báo Văn phòng điều hành hoặc gửi yêu cầu xác nhận nhanh:
+                </p>
+              </div>
+            </div>
+            <span className="rounded-full bg-black/30 px-3 py-1 font-mono text-xs font-extrabold text-amber-200">
+              LỆCH +{busRouteDeviation.deviationMeters}m
+            </span>
+          </div>
+
+          {/* Thanh hành động an toàn khi xe lệch tuyến (ngoài gọi điện & nhắn tin) */}
+          <div className="flex flex-wrap items-center gap-2 border-t border-white/20 pt-2.5 text-xs">
+            <button
+              type="button"
+              disabled={sendingSosAdmin}
+              onClick={() => void handleEscalateOffRouteToAdmin()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 font-extrabold text-rose-700 shadow-2xs transition hover:bg-rose-50 disabled:opacity-60"
+            >
+              <ShieldAlert className="h-3.5 w-3.5" />
+              <span>
+                {sendingSosAdmin
+                  ? 'Đang gửi báo khẩn...'
+                  : 'Báo điều hành trường kiểm tra ngay'}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={sendingDriverPing}
+              onClick={() => void handleRequestDriverReason()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900/80 px-3 py-1.5 font-bold text-amber-300 transition hover:bg-slate-900 disabled:opacity-60"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>
+                {sendingDriverPing
+                  ? 'Đang gửi...'
+                  : 'Yêu cầu tài xế báo lý do 1 chạm'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleShareLiveBusLocation()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-3 py-1.5 font-bold text-white transition hover:bg-white/25"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>Chia sẻ vị trí cho người thân</span>
+            </button>
+            <a
+              href={`https://www.google.com/maps/search/?api=1&query=${bus.currentLat},${bus.currentLng}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-3 py-1.5 font-bold text-white transition hover:bg-white/25"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>Chỉ đường Google Maps đến xe</span>
+            </a>
+            <button
+              type="button"
+              onClick={() =>
+                askAiAssistantPrompt(
+                  `Xe ${bus.plateNumber} chở bé ${student.fullName} đang lệch tuyến +${busRouteDeviation.deviationMeters}m tại ${roadSpeed.roadInfo?.address ?? 'vị trí hiện tại'}. Phụ huynh nên xử lý theo trình tự nào an toàn nhất?`
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-1.5 font-extrabold text-slate-950 transition hover:bg-amber-300"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Hỏi AI xử lý</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -831,7 +1094,16 @@ export function ParentApp() {
               <p className="text-[11px] font-medium text-slate-400">
                 Tốc độ xe
               </p>
-              <p className="mt-1 flex items-baseline gap-1 font-mono text-xl font-extrabold text-emerald-400 sm:text-3xl">
+              <p
+                className={cn(
+                  'mt-1 flex items-baseline gap-1 font-mono text-xl font-extrabold sm:text-3xl',
+                  roadSpeed.compliance.severity === 'danger'
+                    ? 'text-rose-400'
+                    : roadSpeed.compliance.severity === 'warning'
+                      ? 'text-amber-400'
+                      : 'text-emerald-400'
+                )}
+              >
                 {isStaleFromOldShift ? 0 : bus?.speedKmh ?? 0}
                 <span className="text-[11px] font-semibold text-slate-400">
                   km/h
@@ -839,6 +1111,20 @@ export function ParentApp() {
               </p>
             </div>
           </div>
+
+          {/* Biển giới hạn tốc độ & Tên đoạn đường hiện tại của xe con */}
+          {bus && (
+            <div className="mb-4">
+              <SpeedLimitWidget
+                roadInfo={roadSpeed.roadInfo}
+                loadingRoad={roadSpeed.loadingRoad}
+                compliance={roadSpeed.compliance}
+                busPlate={bus.plateNumber}
+                theme="dark"
+                compact
+              />
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs text-slate-300">
             <span className="flex items-center gap-1.5">

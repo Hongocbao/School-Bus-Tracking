@@ -39,6 +39,8 @@ import {
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
 import { useIncrementalRoadTrail } from '@/hooks/useIncrementalRoadTrail';
+import { useLiveRoadSpeed } from '@/hooks/useLiveRoadSpeed';
+import { SpeedLimitWidget } from '@/components/map/SpeedLimitWidget';
 import {
   canTransitionAttendance,
   getInvalidAttendanceTransitionReason,
@@ -1042,6 +1044,39 @@ export function DriverApp() {
     );
   }, [bus, lastLivePayload?.lat, lastLivePayload?.lng, route, routeStops]);
 
+  // Theo dõi tốc độ giới hạn thật trên đoạn đường Tài xế đang chạy (OSM / TT38) + nhắc giọng nói rảnh tay khi vượt tốc
+  const driverRoadSpeed = useLiveRoadSpeed({
+    lat: lastLivePayload?.lat ?? bus?.currentLat,
+    lng: lastLivePayload?.lng ?? bus?.currentLng,
+    speedKmh: lastLivePayload?.speedKmh ?? bus?.speedKmh ?? 0,
+    isBusRunning: Boolean(
+      bus && (liveGpsActive || isThisBusSimulating || bus.tripStatus === 'in_progress')
+    ),
+    routeStops,
+    enabled: Boolean(bus),
+  });
+
+  const lastOverspeedVoiceAtRef = useRef<number>(0);
+  useEffect(() => {
+    if (driverRoadSpeed.compliance.state !== 'overspeed') return;
+    const now = Date.now();
+    if (now - lastOverspeedVoiceAtRef.current < 15_000) return;
+    lastOverspeedVoiceAtRef.current = now;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        const utter = new SpeechSynthesisUtterance(
+          `Chú ý, xe đang vượt quá tốc độ cho phép ${driverRoadSpeed.compliance.limitKmh} kilômét trên giờ`
+        );
+        utter.lang = 'vi-VN';
+        utter.rate = 1.05;
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(utter);
+      } catch {
+        // ignore speech errors
+      }
+    }
+  }, [driverRoadSpeed.compliance.state, driverRoadSpeed.compliance.limitKmh]);
+
   const driverDeviationLines = useMemo(() => {
     if (
       !bus ||
@@ -1458,13 +1493,34 @@ export function DriverApp() {
                 <p className="text-[10px] font-semibold uppercase text-slate-400">
                   Tốc độ
                 </p>
-                <p className="font-mono text-xl font-extrabold text-amber-400">
+                <p
+                  className={cn(
+                    'font-mono text-xl font-extrabold',
+                    driverRoadSpeed.compliance.severity === 'danger'
+                      ? 'text-rose-400'
+                      : driverRoadSpeed.compliance.severity === 'warning'
+                        ? 'text-amber-300'
+                        : 'text-amber-400'
+                  )}
+                >
                   {lastLivePayload?.speedKmh ?? bus.speedKmh}
                   <span className="ml-0.5 text-[11px] font-normal text-slate-400">
                     km/h
                   </span>
                 </p>
               </div>
+            </div>
+
+            {/* Biển giới hạn tốc độ đoạn đường thật kiểu Google Maps cho Tài xế */}
+            <div className="mt-3">
+              <SpeedLimitWidget
+                roadInfo={driverRoadSpeed.roadInfo}
+                loadingRoad={driverRoadSpeed.loadingRoad}
+                compliance={driverRoadSpeed.compliance}
+                busPlate={bus.plateNumber}
+                theme="dark"
+                compact
+              />
             </div>
 
             {/* Chỉ số Telemetry trực tiếp */}

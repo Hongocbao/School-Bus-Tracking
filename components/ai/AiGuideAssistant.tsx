@@ -443,6 +443,29 @@ export function AiGuideAssistant() {
     setAttachMenuOpen(false);
   };
 
+  const sendMessageRef = useRef<((overrideText?: string) => Promise<void>) | null>(
+    null
+  );
+  sendMessageRef.current = handleSend;
+
+  // Lắng nghe sự kiện từ nút "Hỏi AI" trên các thẻ tốc độ / điểm dừng bất chợt / lệch tuyến
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onAskAi = (e: Event) => {
+      const detail = (e as CustomEvent<{ prompt?: string }>).detail;
+      const prompt = detail?.prompt?.trim();
+      refreshDomState();
+      setOpen(true);
+      if (prompt) {
+        setTimeout(() => {
+          void sendMessageRef.current?.(prompt);
+        }, 120);
+      }
+    };
+    window.addEventListener('schoolbus:ask-ai', onAskAi);
+    return () => window.removeEventListener('schoolbus:ask-ai', onAskAi);
+  }, [refreshDomState]);
+
   const isDriverRoute = pathname.startsWith('/driver');
 
   return (

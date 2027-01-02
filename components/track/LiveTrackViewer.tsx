@@ -35,7 +35,9 @@ import {
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useTracking } from '@/hooks/useTracking';
 import { useIncrementalRoadTrail } from '@/hooks/useIncrementalRoadTrail';
+import { useLiveRoadSpeed } from '@/hooks/useLiveRoadSpeed';
 import { BusMap } from '@/components/map/BusMap';
+import { SpeedLimitWidget } from '@/components/map/SpeedLimitWidget';
 import { SCHOOL_INFO } from '@/data/mock';
 import { firebaseProjectId, isFirebaseConfigured } from '@/lib/firebase';
 import {
@@ -453,6 +455,25 @@ export function LiveTrackViewer() {
       ),
     [effectiveBus.currentLat, effectiveBus.currentLng, route, routeStops]
   );
+
+  // Theo dõi tên đường thật, biển tốc độ tối đa (OSM/TT38) & phát hiện vượt tốc / dừng bất chợt
+  const roadSpeed = useLiveRoadSpeed({
+    lat: effectiveBus.currentLat,
+    lng: effectiveBus.currentLng,
+    speedKmh: effectiveBus.speedKmh,
+    isBusRunning:
+      signalState !== 'completed' &&
+      signalState !== 'lost' &&
+      (effectiveBus.tripStatus === 'in_progress' ||
+        effectiveBus.status === 'running' ||
+        (Boolean(storeBus) &&
+          (busSimModes[storeBus!.id] === 'overspeed' ||
+            busSimModes[storeBus!.id] === 'unexpected_stop'))),
+    routeStops,
+    forceUnexpectedStop: Boolean(
+      storeBus && busSimModes[storeBus.id] === 'unexpected_stop'
+    ),
+  });
 
   const trackDeviationLines = useMemo(() => {
     if (!routeDeviation.isOffRoute || !routeDeviation.nearestPointOnRoute) {
@@ -883,6 +904,75 @@ export function LiveTrackViewer() {
         </div>
       </div>
 
+      {/* BANNER CẢNH BÁO VƯỢT QUÁ TỐC ĐỘ CHO PHÉP */}
+      {roadSpeed.compliance.state === 'overspeed' && (
+        <div
+          role="alert"
+          data-alert-banner="true"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-rose-400 bg-rose-700 px-5 py-3.5 text-white shadow-md"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-[3.5px] border-rose-200 bg-white font-mono text-sm font-black text-slate-950 shadow-sm">
+              {roadSpeed.compliance.limitKmh}
+            </div>
+            <div>
+              <p className="text-sm font-extrabold uppercase tracking-wide">
+                Cảnh báo xe {busCode} vượt quá tốc độ cho phép ({roadSpeed.compliance.speedKmh}/{roadSpeed.compliance.limitKmh} km/h)!
+              </p>
+              <p className="text-xs text-rose-100">
+                Đoạn đường: <strong>{roadSpeed.roadInfo?.address ?? roadSpeed.roadInfo?.roadName ?? 'đang tra cứu'}</strong> ({roadSpeed.roadInfo?.sourceLabel ?? 'Chuẩn VN'}). Vượt ngưỡng +{Math.round(roadSpeed.compliance.deltaKmh)} km/h — khuyến nghị giảm tốc ngay.
+              </p>
+            </div>
+          </div>
+          {storeBus && session?.role !== 'parent' && busSimModes[storeBus.id] === 'overspeed' && (
+            <button
+              type="button"
+              onClick={() => setBusSimMode(storeBus.id, 'normal')}
+              className="rounded-xl bg-white px-3 py-1.5 text-xs font-extrabold text-rose-700 hover:bg-rose-50"
+            >
+              Giảm về tốc độ an toàn
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* BANNER CẢNH BÁO XE DỪNG BẤT CHỢT GIỮA ĐƯỜNG */}
+      {roadSpeed.compliance.state === 'unexpected_stop' && (
+        <div
+          role="alert"
+          data-alert-banner="true"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-amber-400 bg-amber-600 px-5 py-3.5 text-white shadow-md"
+        >
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/20">
+              <AlertTriangle className="h-5 w-5 animate-pulse" />
+            </div>
+            <div>
+              <p className="text-sm font-extrabold uppercase tracking-wide">
+                Phát hiện xe {busCode} dừng bất chợt giữa đường ({roadSpeed.compliance.label})
+              </p>
+              <p className="text-xs text-amber-50">
+                Địa điểm hiện tại:{' '}
+                <strong>
+                  {roadSpeed.roadInfo?.address ??
+                    `${effectiveBus.currentLat.toFixed(5)}, ${effectiveBus.currentLng.toFixed(5)}`}
+                </strong>
+                . Xe đang đứng yên ngoài trạm đón quy định.
+              </p>
+            </div>
+          </div>
+          {storeBus && session?.role !== 'parent' && busSimModes[storeBus.id] === 'unexpected_stop' && (
+            <button
+              type="button"
+              onClick={() => setBusSimMode(storeBus.id, 'normal')}
+              className="rounded-xl bg-white px-3 py-1.5 text-xs font-extrabold text-amber-800 hover:bg-amber-50"
+            >
+              Cho xe tiếp tục chạy
+            </button>
+          )}
+        </div>
+      )}
+
       {/* BANNER CẢNH BÁO XE LỆCH TUYẾN QUY ĐỊNH */}
       {routeDeviation.isOffRoute && (
         <div
@@ -1263,6 +1353,17 @@ export function LiveTrackViewer() {
               </div>
             </div>
 
+            {/* Biển giới hạn tốc độ đoạn đường thật (OSM / TT38) & tên địa điểm hiện tại */}
+            <div className="mt-3">
+              <SpeedLimitWidget
+                roadInfo={roadSpeed.roadInfo}
+                loadingRoad={roadSpeed.loadingRoad}
+                compliance={roadSpeed.compliance}
+                busPlate={effectiveBus.plateNumber}
+                theme="dark"
+              />
+            </div>
+
             {storeBus && session?.role !== 'parent' && (
               <div className="mt-3.5 border-t border-slate-800 pt-3">
                 <p className="mb-2 text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
@@ -1304,6 +1405,40 @@ export function LiveTrackViewer() {
                     )}
                   >
                     Mất GPS
+                  </button>
+                </div>
+                <div className="mt-1.5 grid grid-cols-2 gap-1.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBusSimMode(storeBus.id, 'overspeed', {
+                        autoStartIfIdle: true,
+                      })
+                    }
+                    className={cn(
+                      'rounded-lg px-2 py-1.5 transition',
+                      busSimModes[storeBus.id] === 'overspeed'
+                        ? 'bg-rose-600 text-white ring-2 ring-rose-300/60'
+                        : 'bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                    )}
+                  >
+                    Vượt tốc (75 km/h)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBusSimMode(storeBus.id, 'unexpected_stop', {
+                        autoStartIfIdle: true,
+                      })
+                    }
+                    className={cn(
+                      'rounded-lg px-2 py-1.5 transition',
+                      busSimModes[storeBus.id] === 'unexpected_stop'
+                        ? 'bg-amber-500 text-slate-950 ring-2 ring-amber-200/70'
+                        : 'bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                    )}
+                  >
+                    Dừng bất chợt
                   </button>
                 </div>
               </div>
